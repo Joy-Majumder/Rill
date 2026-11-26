@@ -87,3 +87,9 @@ Licensed under either of:
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 
 at your option.
+
+---
+
+## Transparency
+
+This project was built with the assistance of AI (Kilo Code / Nemotron 3 Ultra). All architecture decisions, code, and documentation were reviewed by human developers.
