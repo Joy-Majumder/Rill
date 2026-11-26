@@ -1,0 +1,15 @@
+[package]
+name = "rill-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Rust core for Rill: graph storage, sampling, and zero-copy tensor export"
+repository = "https://github.com/Joy-Majumder/Rill"
+categories = ["data-structures", "machine-learning", "parallel"]
+keywords = ["gnn", "graph", "sampling", "dlpack", "zero-copy"]
+
+[dependencies]
+rayon = { workspace = true }
+ndarray = { workspace = true }
+rand = { workspace = true }
+thiserror = { workspace = true }

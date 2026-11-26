@@ -62,12 +62,68 @@ again starts a new epoch and reshuffles seeds when `shuffle=True`.
 `input_nodes` accepts either node IDs or a boolean mask with one value per
 graph node.
 
-## Development
+## Testing
+
+Install the development dependencies and run the test suites:
 
 ```bash
 cargo test --workspace
-python -m pip install .
+python -m pip install ".[dev]"
+python -m pytest -q
 ```
+
+The `X passed in Ys` line from pytest is the duration of the entire test suite,
+including collection; it is not loader throughput or a training-time
+benchmark. Run the end-to-end GCN example with:
+
+```bash
+python -m examples.train_cora
+```
+
+The first run downloads Cora. The example uses `certifi` for verified HTTPS
+downloads on macOS Python installations that lack a configured CA bundle; it
+does not disable certificate checks. Rill does not yet have published
+performance benchmarks.
+
+## Benchmark loader throughput
+
+The benchmark times iteration and batch assembly (including feature gathering)
+for Rill and PyG on the same graph, seed nodes, fanouts, and batch size. It
+reports loader construction time separately and excludes dataset download and
+loader construction from the throughput timing. Run the Cora comparison with:
+
+```bash
+python -m examples.benchmark_cora --warmup 3 --repeats 10
+```
+
+For a larger in-memory graph, install the OGB benchmark dependency and compare a
+deterministic 20,000-node subset of `ogbn-products` training seeds:
+
+```bash
+python -m pip install ".[dev,benchmark]"
+python -m examples.benchmark_cora --dataset ogbn-products --warmup 1 --repeats 3
+```
+
+Set `--num-seeds` to change the sampled seed count. Rill currently stores the
+full graph and feature matrix in memory; `ogbn-papers100M` is not supported by
+this in-memory implementation and should not be benchmarked with it.
+
+PyG's `NeighborLoader` needs a compatible `pyg-lib` or `torch-sparse` backend;
+install one for the PyTorch/Python platform in use, following the [PyG install
+guide](https://pytorch-geometric.readthedocs.io/en/stable/install/installation.html).
+On Google Colab, make sure the Rill source is available in the runtime and
+install its dev dependencies there before running the benchmark. If Rust is
+not installed, install a Rust toolchain before building Rill.
+
+The reported ratio compares Rill with PyG **within that runtime**. Mac and
+Colab have different CPUs, system load, and potentially PyTorch builds, so
+their absolute timings are not directly comparable. This benchmark measures
+CPU loader throughput, not GPU utilization or end-to-end training speed.
+
+## Development
+
+Build and install Rill into the active Python environment with
+`python -m pip install .`.
 
 ## License
 

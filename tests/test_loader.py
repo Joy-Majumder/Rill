@@ -1,0 +1,165 @@
+import numpy as np
+import pytest
+import torch
+
+from rill import RillLoader
+
+
+def graph_data():
+    return {
+        "edge_index": torch.tensor([[0, 2, 1], [1, 1, 3]], dtype=torch.long),
+        "x": torch.arange(8, dtype=torch.float32).reshape(4, 2),
+        "y": torch.tensor([10, 11, 12, 13]),
+    }
+
+
+def test_loader_returns_compact_tensors_and_seed_labels():
+    loader = RillLoader(
+        graph_data(),
+        num_neighbors=[2],
+        batch_size=2,
+        shuffle=False,
+        input_nodes=[1, 3],
+    )
+    batch = next(iter(loader))
+
+    assert batch["batch_size"] == 2
+    node_ids = batch["n_id"].tolist()
+    assert node_ids[:2] == [1, 3]
+    assert set(node_ids) == {0, 1, 2, 3}
+    expected_x = graph_data()["x"][node_ids]
+    assert torch.equal(batch["x"], expected_x)
+    assert batch["edge_index"].shape == (2, 3)
+    assert batch["y"].tolist() == [11, 13]
+    sampled_edges = {
+        (node_ids[source], node_ids[target])
+        for source, target in batch["edge_index"].t().tolist()
+    }
+    assert sampled_edges == {(0, 1), (2, 1), (1, 3)}
+
+
+def test_loader_yields_partial_final_batch_and_resets_each_epoch():
+    loader = RillLoader(
+        graph_data(),
+        num_neighbors=[1],
+        batch_size=2,
+        shuffle=False,
+        input_nodes=[0, 1, 2],
+    )
+
+    first_epoch = list(loader)
+    second_epoch = list(loader)
+    assert [batch["batch_size"] for batch in first_epoch] == [2, 1]
+    assert [batch["n_id"][: batch["batch_size"]].tolist() for batch in first_epoch] == [
+        [0, 1],
+        [2],
+    ]
+    assert [batch["n_id"][: batch["batch_size"]].tolist() for batch in second_epoch] == [
+        [0, 1],
+        [2],
+    ]
+
+
+def test_loader_accepts_boolean_seed_mask():
+    loader = RillLoader(
+        graph_data(),
+        num_neighbors=[1],
+        batch_size=4,
+        shuffle=False,
+        input_nodes=torch.tensor([False, True, False, True]),
+    )
+    batch = next(iter(loader))
+    assert batch["n_id"][: batch["batch_size"]].tolist() == [1, 3]
+    assert batch["y"].tolist() == [11, 13]
+
+
+def test_loader_accepts_non_contiguous_numpy_inputs():
+    edge_storage = np.array(
+        [[0, 99, 2, 99, 1, 99], [1, 99, 1, 99, 3, 99]], dtype=np.int64
+    )
+    feature_storage = np.arange(16, dtype=np.float64).reshape(4, 4)
+    data = {
+        "edge_index": edge_storage[:, ::2],
+        "x": feature_storage[:, ::2],
+        "y": torch.tensor([10, 11, 12, 13]),
+    }
+
+    batch = next(
+        iter(
+            RillLoader(
+                data,
+                num_neighbors=[2],
+                batch_size=2,
+                shuffle=False,
+                input_nodes=np.array([1, 3], dtype=np.int64),
+            )
+        )
+    )
+
+    assert batch["n_id"][:2].tolist() == [1, 3]
+    assert batch["x"].dtype == torch.float32
+    assert torch.equal(batch["x"][:2], torch.tensor([[4, 6], [12, 14]]))
+    assert batch["y"].tolist() == [11, 13]
+
+
+def test_loader_preserves_two_dimensional_label_shape():
+    data = graph_data()
+    data["y"] = torch.arange(8).reshape(4, 2)
+    batch = next(
+        iter(
+            RillLoader(
+                data,
+                num_neighbors=[1],
+                batch_size=2,
+                shuffle=False,
+                input_nodes=[1, 3],
+            )
+        )
+    )
+    assert batch["y"].tolist() == [[2, 3], [6, 7]]
+
+
+def test_loader_batches_train_a_gcn():
+    from torch_geometric.nn import GCNConv
+
+    class GCN(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = GCNConv(2, 4)
+            self.second = GCNConv(4, 2)
+
+        def forward(self, x, edge_index):
+            return self.second(self.first(x, edge_index).relu(), edge_index)
+
+    data = graph_data()
+    data["y"] = torch.tensor([0, 1, 0, 1])
+    loader = RillLoader(
+        data,
+        num_neighbors=[2, 2],
+        batch_size=2,
+        shuffle=False,
+        input_nodes=[0, 1, 2, 3],
+    )
+    model = GCN()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    seed_count = 0
+
+    for batch in loader:
+        optimizer.zero_grad()
+        logits = model(batch["x"], batch["edge_index"])
+        loss = torch.nn.functional.cross_entropy(
+            logits[: batch["batch_size"]], batch["y"]
+        )
+        loss.backward()
+        optimizer.step()
+        assert torch.isfinite(loss)
+        seed_count += batch["batch_size"]
+
+    assert seed_count == 4
+
+
+def test_loader_rejects_invalid_edges():
+    data = graph_data()
+    data["edge_index"] = torch.tensor([[4], [0]], dtype=torch.long)
+    with pytest.raises(ValueError, match="outside the graph"):
+        RillLoader(data, num_neighbors=[1])

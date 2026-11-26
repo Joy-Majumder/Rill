@@ -1,0 +1,18 @@
+[package]
+name = "rill-python"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Python bindings for Rill via PyO3"
+repository = "https://github.com/Joy-Majumder/Rill"
+
+[lib]
+name = "rill"
+crate-type = ["cdylib"]
+
+[dependencies]
+rill-core = { path = "../rill-core" }
+pyo3 = { workspace = true }
+numpy = { workspace = true }
+ndarray = { workspace = true }
+rand = { workspace = true }
