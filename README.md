@@ -92,4 +92,4 @@ at your option.
 
 ## Transparency
 
-This project was built with the assistance of AI (Kilo Code / Nemotron 3 Ultra). All architecture decisions, code, and documentation were reviewed by human developers.
+This project was built with the assistance of AI. All architecture decisions, code, and documentation were reviewed by human developers.
