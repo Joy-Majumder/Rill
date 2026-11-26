@@ -2,84 +2,72 @@
 
 **Stream graphs at Rust speed.**
 
-A "rill" is a small, fast stream — minimal, one syllable, four letters, and it describes exactly what the library does: stream graph data to your GPU without the Python bottleneck.
+Rill is an early-stage Rust-backed inbound neighbor sampler for PyTorch
+workloads. It builds CSR/CSC graph indexes, samples compact multi-hop
+subgraphs in parallel, and exposes the gathered arrays as PyTorch tensors via
+NumPy's DLPack interface. Sampling and feature gathering allocate the batch;
+the DLPack conversion avoids an additional copy when transferring those
+arrays into PyTorch. The native sampler and feature gather release Python's
+GIL while processing each batch.
 
-## The Problem
+Rill is not yet a drop-in replacement for every PyG `NeighborLoader` feature.
+It currently supports homogeneous graphs, dense node features, optional
+integer labels, and node-level seed batches. Performance and GPU-utilization
+claims have not yet been benchmarked for this implementation.
 
-Graph Neural Network training is bottlenecked by the data loader, not the model:
+## Install from source
 
-- **GPU SM utilization below 38.7%** on average (dynamic GNN training on PyTorch Geometric)
-- **GPU sits idle >60% of every training loop** waiting for Python to assemble the next mini-batch
-- **Python GIL + multiprocessing IPC + memory duplication** make neighborhood sampling — an inherently irregular, pointer-chasing operation — the worst possible workload for pure Python
-
-## The Solution
-
-Rill moves the entire GNN sampling and feature-gathering pipeline into native Rust threads, then hands assembled tensors to PyTorch **without a single copy** via DLPack.
-
-| Proven Elsewhere | What Rill Applies |
-|-----------------|-------------------|
-| `pyo3-dlpack` exports 1M-element tensor in **~3.2 µs** (vs ~99 µs copy) | Same DLPack handoff for graph feature tensors |
-| `dataloader-rs` **4.9–6.6x faster** than PyTorch loader on vision data | Same Rust data-plane architecture for graph sampling |
-| DeepL's Rust pipeline cut **memory 10x**, **latency 50x** at petabyte scale | Same `arrow-rs` + `PyO3` pattern for graph feature storage |
-
-### Architecture
-
-Rill splits the work cleanly: your Python training loop stays exactly the same, while the heavy lifting moves to a Rust core that runs without the GIL.
-
-The Python side just iterates:
-
-```python
-for batch in RillLoader(...):
-    # your existing training code
-```
-
-Under the hood, the Rust side:
-
-1. **CSR/CSC graph store** — compressed sparse row/column format for fast neighbor lookups
-2. **rayon parallel sampler** — fans out neighbor sampling across all CPU cores
-3. **Feature gather & tensor assembly** — pulls node/edge features and builds contiguous tensors
-4. **DLPack capsule (zero-copy)** — hands the assembled tensors to PyTorch without copying a single byte
-
-## Quick Start
+Requires Python 3.8+, Rust, PyTorch 2.0+, and NumPy 1.22+.
 
 ```bash
-pip install rill
+python -m pip install .
 ```
 
+For development, install Maturin and build the extension into the active
+Python environment:
+
+```bash
+python -m pip install maturin
+maturin develop
+```
+
+## Usage
+
+`data` can be a mapping or an object (such as PyG `Data`) with `edge_index`,
+`x`, and optional `y` fields. `input_nodes` selects the seed nodes to emit.
+Returned batches are dictionaries containing PyTorch tensors:
+
 ```python
-# Before: torch_geometric
-from torch_geometric.loader import NeighborLoader
-loader = NeighborLoader(data, num_neighbors=[10, 10], batch_size=1024)
-
-# After: Rill (one import change)
 from rill import RillLoader
-loader = RillLoader(data, num_neighbors=[10, 10], batch_size=1024)
 
-# Training loop unchanged
+loader = RillLoader(
+    data,
+    num_neighbors=[10, 10],
+    batch_size=1024,
+    input_nodes=data.train_mask.nonzero().view(-1),
+)
+
 for batch in loader:
-    out = model(batch.x, batch.edge_index)
-    loss = loss_fn(out, batch.y)
+    # Seeds occupy the first batch["batch_size"] rows of x and model output.
+    logits = model(batch["x"], batch["edge_index"])
+    loss = loss_fn(logits[: batch["batch_size"]], batch["y"])
     loss.backward()
 ```
 
-## Why Rill?
+`edge_index` in each batch uses local node indices and inbound edge direction
+(`source -> target`). `n_id` maps each local node back to its original graph
+node. The first `batch_size` nodes are the unique seed nodes; `y`, when
+provided, contains labels for those seed nodes only. Iterating over the loader
+again starts a new epoch and reshuffles seeds when `shuffle=True`.
+`input_nodes` accepts either node IDs or a boolean mask with one value per
+graph node.
 
-- **Immediate GPU utilization gain** — Fix the <38.7% SM utilization problem, save hours per training run
-- **Massive memory efficiency** — Zero-copy means large feature tensors never duplicated between Rust and Python
-- **Frictionless adoption** — Same `for batch in loader:` loop, same API, one import change
-- **Fills a real gap** — Image/video Rust loaders exist (`dataloader-rs`, `Vantix`, `avtensor`). GNN loaders do not.
-
-## Installation
+## Development
 
 ```bash
-# Python
-pip install rill
-
-# Rust
-cargo add rill
+cargo test --workspace
+python -m pip install .
 ```
-
-Requires Python 3.8+, PyTorch 2.0+, PyTorch Geometric 2.4+.
 
 ## License
 
