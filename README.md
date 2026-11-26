@@ -24,20 +24,21 @@ Rill moves the entire GNN sampling and feature-gathering pipeline into native Ru
 
 ### Architecture
 
+Rill splits the work cleanly: your Python training loop stays exactly the same, while the heavy lifting moves to a Rust core that runs without the GIL.
+
+The Python side just iterates:
+
+```python
+for batch in RillLoader(...):
+    # your existing training code
 ```
-Python Training Loop                    Rust Core (no GIL)
-─────────────────────                   ────────────────────
-for batch in RillLoader(...):    ──▶   CSR/CSC Graph Store
-    # drop-in replacement               │
-                                        ▼
-                              rayon Parallel Sampler
-                                        │
-                                        ▼
-                              Feature Gather & Tensor Assembly
-                                        │
-                                        ▼
-                              DLPack Capsule (zero-copy)
-```
+
+Under the hood, the Rust side:
+
+1. **CSR/CSC graph store** — compressed sparse row/column format for fast neighbor lookups
+2. **rayon parallel sampler** — fans out neighbor sampling across all CPU cores
+3. **Feature gather & tensor assembly** — pulls node/edge features and builds contiguous tensors
+4. **DLPack capsule (zero-copy)** — hands the assembled tensors to PyTorch without copying a single byte
 
 ## Quick Start
 
@@ -82,11 +83,7 @@ Requires Python 3.8+, PyTorch 2.0+, PyTorch Geometric 2.4+.
 
 ## License
 
-Licensed under either of:
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-
-at your option.
+Dual-licensed under MIT or Apache 2.0 — pick whichever works for you.
 
 ---
 
