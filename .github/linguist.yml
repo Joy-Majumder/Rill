@@ -1,0 +1,14 @@
+# GitHub Linguist configuration to fix language stats
+# This forces correct language detection for the project
+
+# Exclude build artifacts and generated files
+target/** linguist-vendored=false
+*.zip linguist-vendored=false
+
+# Mark documentation
+*.md linguist-documentation=true
+
+# Override specific file types if needed
+# *.rs linguist-language=Rust
+# *.py linguist-language=Python
+# *.toml linguist-language=TOML
