@@ -1,6 +1,7 @@
-# Rill
-
-**Rust-backed neighbor sampling for PyTorch.**
+<p align="center">
+  <h1>Rill</h1>
+  <p><strong>Rust-backed neighbor sampling for PyTorch.</strong></p>
+</p>
 
 <p align="center">
   <a href="https://github.com/Joy-Majumder/Rill/actions/workflows/ci.yml">
