@@ -1,41 +1,47 @@
 # Rill
 
-**Stream graphs at Rust speed.**
+**Rust-backed neighbor sampling for PyTorch.**
 
-Rill is an early-stage Rust-backed inbound neighbor sampler for PyTorch
-workloads. It builds CSR/CSC graph indexes, samples compact multi-hop
-subgraphs in parallel, and exposes the gathered arrays as PyTorch tensors via
-NumPy's DLPack interface. Sampling and feature gathering allocate the batch;
-the DLPack conversion avoids an additional copy when transferring those
-arrays into PyTorch. The native sampler and feature gather release Python's
-GIL while processing each batch.
+Rill is an early-stage graph data-loading library. Its native Rust core builds
+compressed graph indexes, samples inbound multi-hop neighborhoods, and gathers
+node features. A PyO3 extension exposes batches to Python and PyTorch.
 
-Rill is not yet a drop-in replacement for every PyG `NeighborLoader` feature.
-It currently supports homogeneous graphs, dense node features, optional
-integer labels, and node-level seed batches. Performance and GPU-utilization
-claims have not yet been benchmarked for this implementation.
+Rill is experimental and is **not a drop-in replacement** for every
+`torch_geometric.loader.NeighborLoader` feature. Performance depends on graph
+structure, batch configuration, hardware, and thread settings. The published
+benchmark script is provided to measure those trade-offs; no general speedup
+claim is made.
 
-## Install from source
+## What it supports
 
-Requires Python 3.8+, Rust, PyTorch 2.0+, and NumPy 1.22+.
+- Homogeneous graphs supplied as `edge_index` with dense node features `x`.
+- Optional integer node labels `y`.
+- Inbound, multi-hop neighbor sampling with a configurable fanout per hop.
+- Seed node IDs or a boolean seed mask through `input_nodes`.
+- Compact batches with local edge indices and original node IDs.
+- Rust sampling and feature gathering, with the Python GIL released during
+  native batch processing.
+
+The graph and feature matrix are held in memory. Heterogeneous graphs,
+out-of-core storage, edge features, and the complete PyG `NeighborLoader` API
+are not currently supported.
+
+## Install
+
+Install from a local checkout. A working Rust toolchain is required to build the
+native extension.
 
 ```bash
 python -m pip install .
 ```
 
-For development, install Maturin and build the extension into the active
-Python environment:
+The package requires Python 3.8+, PyTorch 2.0+, and NumPy 1.22+. Rust stable is
+recommended.
 
-```bash
-python -m pip install maturin
-maturin develop
-```
+## Quick start
 
-## Usage
-
-`data` can be a mapping or an object (such as PyG `Data`) with `edge_index`,
-`x`, and optional `y` fields. `input_nodes` selects the seed nodes to emit.
-Returned batches are dictionaries containing PyTorch tensors:
+`data` may be a mapping or an object such as PyG `Data` with `edge_index`, `x`,
+and optional `y` fields:
 
 ```python
 from rill import RillLoader
@@ -44,93 +50,99 @@ loader = RillLoader(
     data,
     num_neighbors=[10, 10],
     batch_size=1024,
-    input_nodes=data.train_mask.nonzero().view(-1),
+    input_nodes=data.train_mask,
+    shuffle=True,
+    seed=42,
 )
 
 for batch in loader:
-    # Seeds occupy the first batch["batch_size"] rows of x and model output.
     logits = model(batch["x"], batch["edge_index"])
-    loss = loss_fn(logits[: batch["batch_size"]], batch["y"])
+    seed_count = batch["batch_size"]
+    loss = loss_fn(logits[:seed_count], batch["y"])
     loss.backward()
 ```
 
-`edge_index` in each batch uses local node indices and inbound edge direction
-(`source -> target`). `n_id` maps each local node back to its original graph
-node. The first `batch_size` nodes are the unique seed nodes; `y`, when
-provided, contains labels for those seed nodes only. Iterating over the loader
-again starts a new epoch and reshuffles seeds when `shuffle=True`.
-`input_nodes` accepts either node IDs or a boolean mask with one value per
-graph node.
+The model and loss function above are application-defined. Rill returns each
+batch as a dictionary:
 
-## Testing
+| Key | Contents |
+| --- | --- |
+| `x` | Features for all nodes in the sampled subgraph. |
+| `edge_index` | Local `[source, target]` indices with shape `(2, num_edges)`. |
+| `n_id` | Original graph node ID for each local node. |
+| `batch_size` | Number of unique seed nodes at the start of the batch. |
+| `y` | Optional labels for seed nodes only. |
 
-Install the development dependencies and run the test suites:
+Use the first `batch["batch_size"]` model outputs for seed-node loss. The
+`edge_index` direction is inbound (`source -> target`). Iterating over the
+loader again starts a new epoch; seed order is reshuffled when `shuffle=True`.
+
+## Examples
+
+Train the example GCN on Cora:
 
 ```bash
-cargo test --workspace
 python -m pip install ".[dev]"
-python -m pytest -q
-```
-
-The `X passed in Ys` line from pytest is the duration of the entire test suite,
-including collection; it is not loader throughput or a training-time
-benchmark. Run the end-to-end GCN example with:
-
-```bash
 python -m examples.train_cora
 ```
 
-The first run downloads Cora. The example uses `certifi` for verified HTTPS
-downloads on macOS Python installations that lack a configured CA bundle; it
-does not disable certificate checks. Rill does not yet have published
-performance benchmarks.
+The first run downloads Cora. On macOS, the example uses `certifi` to locate
+trusted certificate authorities; it does not disable HTTPS verification.
 
-## Benchmark loader throughput
+## Benchmarking
 
-The benchmark times iteration and batch assembly (including feature gathering)
-for Rill and PyG on the same graph, seed nodes, fanouts, and batch size. It
-reports loader construction time separately and excludes dataset download and
-loader construction from the throughput timing. Run the Cora comparison with:
+The benchmark compares loader iteration and batch assembly, including feature
+gathering. It reports loader construction separately. Download and setup are
+excluded from per-epoch timings.
+
+Install the development dependencies and a PyG sampling backend compatible
+with the installed PyTorch, Python, and platform. See the [PyG installation
+guide](https://pytorch-geometric.readthedocs.io/en/stable/install/installation.html).
+For Cora:
 
 ```bash
-python -m examples.benchmark_cora --warmup 3 --repeats 10
+python -m examples.benchmark_cora \
+  --dataset cora \
+  --warmup 3 \
+  --repeats 10 \
+  --threads 1
 ```
 
-For a larger in-memory graph, install the OGB benchmark dependency and compare a
-deterministic 20,000-node subset of `ogbn-products` training seeds:
+For a deterministic subset of `ogbn-products` training seeds, install the OGB
+extra and run:
 
 ```bash
 python -m pip install ".[dev,benchmark]"
-python -m examples.benchmark_cora --dataset ogbn-products --warmup 1 --repeats 3
+python -m examples.benchmark_cora \
+  --dataset ogbn-products \
+  --num-seeds 20000 \
+  --warmup 3 \
+  --repeats 10 \
+  --threads 1
 ```
 
-Set `--num-seeds` to change the sampled seed count. Rill currently stores the
-full graph and feature matrix in memory; `ogbn-papers100M` is not supported by
-this in-memory implementation and should not be benchmarked with it.
+The benchmark alternates which loader runs first and reports median, sample
+standard deviation, minimum, and maximum epoch times. `--threads` sets both
+PyTorch intra-op and Rill's Rayon thread counts; PyG uses `num_workers=0`.
+Report the full output, including dataset, seed count, backend, and runtime
+versions. Compare results only when the workload and environment match.
 
-PyG's `NeighborLoader` needs a compatible `pyg-lib` or `torch-sparse` backend;
-install one for the PyTorch/Python platform in use, following the [PyG install
-guide](https://pytorch-geometric.readthedocs.io/en/stable/install/installation.html).
-On Google Colab, make sure the Rill source is available in the runtime and
-install its dev dependencies there before running the benchmark. If Rust is
-not installed, install a Rust toolchain before building Rill.
+For PyTorch versions that use restricted checkpoint loading by default, the
+OGB path allowlists the PyG storage classes required by its processed graph.
+It does not opt into unrestricted pickle loading.
 
-The reported ratio compares Rill with PyG **within that runtime**. Mac and
-Colab have different CPUs, system load, and potentially PyTorch builds, so
-their absolute timings are not directly comparable. This benchmark measures
-CPU loader throughput, not GPU utilization or end-to-end training speed.
+This is a CPU loader benchmark, not an end-to-end training or GPU-utilization
+benchmark. A loader-only speed ratio does not imply the same training speedup.
+Results from different hosts (for example, a Mac and Kaggle) are not directly
+comparable. Rill keeps the full graph and feature matrix in memory; the
+in-memory implementation is not suitable for `ogbn-papers100M`.
 
 ## Development
 
-Build and install Rill into the active Python environment with
-`python -m pip install .`.
+Contributor setup, test commands, code layout, and benchmark guidance are in
+[CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## License
 
-Dual-licensed under MIT or Apache 2.0 — pick whichever works for you.
-
----
-
-## Transparency
-
-This project was built with the assistance of AI. All architecture decisions, code, and documentation were reviewed by human developers.
+Rill is dual-licensed under either the [MIT License](./LICENSE-MIT) or the
+[Apache License, Version 2.0](./LICENSE-APACHE), at your option.
