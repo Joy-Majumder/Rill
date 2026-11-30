@@ -3,9 +3,9 @@ requires = ["maturin>=1.6,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "rill"
+name = "rill-gnn"
 version = "0.1.0"
-description = "Stream graphs at Rust speed — zero-copy GNN data loader"
+description = "Rust-backed neighbor sampling for PyTorch with zero-copy DLPack batch handoff"
 readme = "README.md"
 license = {text = "MIT OR Apache-2.0"}
 requires-python = ">=3.8"

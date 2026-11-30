@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 const PARALLEL_FRONTIER_MIN: usize = 512;
+const PARALLEL_SAMPLE_WORK_MIN: usize = 8_192;
 const MAX_SCRATCH_CAPACITY: usize = 65_536;
 const DENSE_NODE_LOOKUP_MAX: usize = 65_536;
 const UNMAPPED_NODE: u32 = u32::MAX;
@@ -130,7 +131,7 @@ pub fn sample_k_hops(
         let mut next_frontier = Vec::with_capacity(next_capacity);
         next_frontier_seen.begin_hop();
 
-        if frontier.len() < PARALLEL_FRONTIER_MIN {
+        if !should_sample_in_parallel(graph, &frontier, fanout) {
             for (position, &target) in frontier.iter().enumerate() {
                 let neighbors = graph.neighbors_in(target);
                 let target_local = node_to_local
@@ -215,6 +216,18 @@ pub fn sample_k_hops(
         edge_index,
         batch_size,
     })
+}
+
+fn should_sample_in_parallel(graph: &Graph, frontier: &[u32], fanout: u32) -> bool {
+    if frontier.len() < PARALLEL_FRONTIER_MIN {
+        return false;
+    }
+
+    let fanout = fanout as usize;
+    let estimated_work = frontier.iter().fold(0usize, |work, &target| {
+        work.saturating_add(graph.neighbors_in(target).len().min(fanout))
+    });
+    estimated_work >= PARALLEL_SAMPLE_WORK_MIN
 }
 
 fn append_sources(
@@ -451,6 +464,32 @@ mod tests {
         for (index, edge) in sample.edge_index.iter().enumerate() {
             assert_eq!(edge, &[index as u32, index as u32]);
         }
+    }
+
+    #[test]
+    fn parallel_sampling_threshold_accounts_for_actual_neighbor_work() {
+        let low_degree_nodes: Vec<u32> = (0..PARALLEL_FRONTIER_MIN as u32).collect();
+        let low_degree_graph = Graph::from_coo(
+            low_degree_nodes.len() as u32,
+            &low_degree_nodes,
+            &low_degree_nodes,
+            None,
+        )
+        .unwrap();
+        assert!(!should_sample_in_parallel(
+            &low_degree_graph,
+            &low_degree_nodes,
+            10
+        ));
+
+        let target_count = (PARALLEL_FRONTIER_MIN * 2) as u32;
+        let edge_count = target_count * 10;
+        let sources: Vec<u32> = (target_count..target_count + edge_count).collect();
+        let targets: Vec<u32> = (0..target_count).flat_map(|target| [target; 10]).collect();
+        let high_work_graph =
+            Graph::from_coo(target_count + edge_count, &sources, &targets, None).unwrap();
+        let frontier: Vec<u32> = (0..target_count).collect();
+        assert!(should_sample_in_parallel(&high_work_graph, &frontier, 10));
     }
 
     #[test]

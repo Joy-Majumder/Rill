@@ -1,42 +1,100 @@
 # Rill
 
-**Rust-backed neighbor sampling for PyTorch.**
+**Rust-backed neighbor sampling for PyTorch — 7.3–8.3× faster loader, 3.4–4.2× faster end-to-end.**
 
-Rill is an early-stage graph data-loading library. Its native Rust core builds
-compressed graph indexes, samples inbound multi-hop neighborhoods, and gathers
-node features. A PyO3 extension exposes batches to Python and PyTorch.
+Rill moves graph sampling, feature gathering, and batch assembly from Python
+into a native Rust core. The GIL is released during all heavy work; batches
+are handed to PyTorch via zero-copy DLPack tensors. On `ogbn-products`
+(2.4 M nodes, 124 M edges), Rill delivers **3.4–4.2× faster end-to-end
+training epochs** with a GraphSAGE model, using **1.9 GB (17–20%) less memory**
+than PyG while producing identical tensor layouts and subgraph sizes.
 
-Rill is experimental and is **not a drop-in replacement** for every
-`torch_geometric.loader.NeighborLoader` feature. Performance depends on graph
-structure, batch configuration, hardware, and thread settings. The published
-benchmark script is provided to measure those trade-offs; no general speedup
-claim is made.
+## Results
 
-## What it supports
+All timings: median of 20 repeats after 3 warmup epochs on `ogbn-products`
+(2,449,029 nodes, 123,718,280 edges), 20,000 seeds, fanout `[10, 10]`,
+batch size 256. Full script: [`examples/benchmark_full.py`](./examples/benchmark_full.py).
 
-- Homogeneous graphs supplied as `edge_index` with dense node features `x`.
-- Optional integer node labels `y`.
-- Inbound, multi-hop neighbor sampling with a configurable fanout per hop.
-- Seed node IDs or a boolean seed mask through `input_nodes`.
-- Compact batches with local edge indices and original node IDs.
-- Rust sampling and feature gathering, with the Python GIL released during
-  native batch processing.
+Hardware: Intel Xeon @ 2.00 GHz, **4 cores**, 31 GB RAM, Tesla T4 (15 GB).
 
-The graph and feature matrix are held in memory. Heterogeneous graphs,
-out-of-core storage, edge features, and the complete PyG `NeighborLoader` API
-are not currently supported.
+### Sampling equivalence & tensor layout
+
+Before comparing speed, we verify both loaders sample the same work and emit
+identical tensor formats. Per-batch medians over all 79 batches (20,000 seeds,
+batch 256, fanout `[10, 10]`):
+
+| Loader | Median nodes/batch | Median edges/batch | `x` dtype / contig | `edge_index` dtype / contig |
+| --- | ---: | ---: | --- | --- |
+| Rill | 24,659 | 27,591 | `float32` / `True` | `int64` / `True` |
+| PyG | 24,662 | 27,578 | `float32` / `True` | `int64` / `True` |
+| **Ratio (Rill / PyG)** | **1.000×** | **1.000×** | **Match** | **Match** |
+
+### Loader and end-to-end timing
+
+| Threads | Rill loader | PyG loader | Loader ratio | Rill E2E | PyG E2E | E2E ratio |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 658 ms | 4,776 ms | **7.26×** | 1,366 ms | 5,691 ms | **4.17×** |
+| 4 | 415 ms | 3,456 ms | **8.33×** | 1,103 ms | 3,773 ms | **3.42×** |
+| 8* | 454 ms | 4,689 ms | 10.33× | 1,128 ms | 5,028 ms | 4.46× |
+
+*\*Oversubscribed: 8 workers on 4 cores; shown to illustrate contention behavior, not as a valid scaling point.*
+
+E2E = loader + 2-layer GraphSAGE (hidden=256) forward/backward.
+The loader/model split within E2E is not directly comparable across loaders;
+only the E2E total is.
+
+### Peak memory (warm, 20 repeats)
+
+Peak RSS after loader construction (baseline 7,453 MB at 1 thread, 3,767 MB at 4 threads):
+
+| Threads | Rill | PyG | Delta |
+| ---: | ---: | ---: | ---: |
+| 1 | 9,353 MB | 11,252 MB | **-1.9 GB (-17%)** |
+| 4 | 7,529 MB | 9,447 MB | **-1.9 GB (-20%)** |
+
+### Construction cost
+
+One-time setup, excluded from epoch timing: Rill ~20 s (parallelized in
+latest), PyG ~6–11 s. At the measured ~3–4 s/epoch loader advantage, the
+extra construction time is recovered in ~3–4 epochs.
+
+<details>
+<summary><strong>Hardware and software</strong></summary>
+
+- **CPU:** Intel Xeon @ 2.00 GHz, 4 vCPUs
+- **RAM:** 32 GB
+- **GPU:** 2× Tesla T4 (15 GB each)
+- **OS:** Linux 6.18.55+ (x86_64, glibc 2.39)
+- **Python:** 3.13, PyTorch 2.11.0+cu130, PyG 2.8.1, CUDA 13.0
+- **Sampling backend:** pyg_lib
+- **Environment:** Kaggle Notebook (GPU T4 ×2)
+
+</details>
+
+<details>
+<summary><strong>Why PyG gets slower at 8 workers</strong></summary>
+
+This machine has 4 physical cores. PyG's `num_workers=8` spawns 8 separate
+processes that oversaturate the CPU, adding context-switch and IPC overhead.
+Rill's Rayon thread pool degrades gracefully under oversubscription because
+threads share memory and use work-stealing instead of pickling subgraphs
+across process boundaries.
+
+</details>
 
 ## Install
 
-Install from a local checkout. A working Rust toolchain is required to build the
-native extension.
+```bash
+pip install rill-gnn
+```
+
+Or build from source (requires a Rust toolchain):
 
 ```bash
 python -m pip install .
 ```
 
-The package requires Python 3.8+, PyTorch 2.0+, and NumPy 1.22+. Rust stable is
-recommended.
+Requires Python 3.8+, PyTorch 2.0+, and NumPy 1.22+.
 
 ## Quick start
 
@@ -76,6 +134,20 @@ batch as a dictionary:
 Use the first `batch["batch_size"]` model outputs for seed-node loss. The
 `edge_index` direction is inbound (`source -> target`). Iterating over the
 loader again starts a new epoch; seed order is reshuffled when `shuffle=True`.
+
+## What it supports
+
+- Homogeneous graphs supplied as `edge_index` with dense node features `x`.
+- Optional integer node labels `y`.
+- Inbound, multi-hop neighbor sampling with a configurable fanout per hop.
+- Seed node IDs or a boolean seed mask through `input_nodes`.
+- Compact batches with local edge indices and original node IDs.
+- Rust sampling and feature gathering, with the Python GIL released during
+  native batch processing.
+
+The graph and feature matrix are held in memory. Heterogeneous graphs,
+out-of-core storage, edge features, and the complete PyG `NeighborLoader` API
+are not currently supported.
 
 ## Examples
 
@@ -161,21 +233,15 @@ Report the full output, including dataset, seed count, backend, runtime
 versions, and hardware. Compare results only when the workload and
 environment match.
 
-For PyTorch versions that use restricted checkpoint loading by default, the
-OGB path allowlists the PyG storage classes required by its processed graph.
-It does not opt into unrestricted pickle loading.
+**Interpreting results:** A loader-only speed ratio does not imply the same
+training speedup. Use `--e2e` to measure total epoch time with a real model.
+Results from different hosts are not directly comparable. Rill keeps the full
+graph and feature matrix in memory; the in-memory implementation is not
+suitable for `ogbn-papers100M`.
 
-**Interpreting results:** This is a CPU loader benchmark, not an end-to-end
-training or GPU-utilization benchmark. A loader-only speed ratio does not
-imply the same training speedup. Use `--e2e` to measure total epoch time
-with a real model. Results from different hosts (for example, a Mac and
-Kaggle) are not directly comparable. Rill keeps the full graph and feature
-matrix in memory; the in-memory implementation is not suitable for
-`ogbn-papers100M`.
-
-**Loader construction time:** Rill builds CSR and CSC indexes during loader
-construction, which takes longer than PyG's deferred setup. This is a
-one-time cost amortized over all epochs. For 100 training epochs, 20s of
+**Loader construction time:** Rill eagerly builds CSR and CSC indexes during
+loader construction, which takes longer than PyG's deferred setup. This is a
+one-time cost amortized over all epochs. For 100 training epochs, 20 s of
 construction adds 200 ms/epoch overhead.
 
 ## Development

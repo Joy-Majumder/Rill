@@ -57,43 +57,21 @@ impl Graph {
                 "edge_attr must have the same length as src and dst".into(),
             ));
         }
-        if src.iter().chain(dst).any(|&node| node >= num_nodes) {
+        if src
+            .par_iter()
+            .chain(dst.par_iter())
+            .any(|&node| node >= num_nodes)
+        {
             return Err(RillError::GraphConstruction(
                 "edge endpoint is outside the graph's node range".into(),
             ));
         }
 
         let num_edges = src.len() as u32;
-        let mut out_degree = vec![0u32; num_nodes as usize];
-        let mut in_degree = vec![0u32; num_nodes as usize];
-        for (&source, &target) in src.iter().zip(dst) {
-            out_degree[source as usize] += 1;
-            in_degree[target as usize] += 1;
-        }
-
-        let out_indptr = prefix_sum(&out_degree);
-        let in_indptr = prefix_sum(&in_degree);
-        let mut out_indices = vec![0; num_edges as usize];
-        let mut in_indices = vec![0; num_edges as usize];
-        let mut out_attrs = edge_attr.map(|_| vec![0; num_edges as usize]);
-        let mut in_attrs = edge_attr.map(|_| vec![0; num_edges as usize]);
-        let mut out_positions = out_indptr[..num_nodes as usize].to_vec();
-        let mut in_positions = in_indptr[..num_nodes as usize].to_vec();
-
-        for (edge_index, (&source, &target)) in src.iter().zip(dst).enumerate() {
-            let out_pos = out_positions[source as usize] as usize;
-            out_indices[out_pos] = target;
-            out_positions[source as usize] += 1;
-
-            let in_pos = in_positions[target as usize] as usize;
-            in_indices[in_pos] = source;
-            in_positions[target as usize] += 1;
-
-            if let Some(attrs) = edge_attr {
-                out_attrs.as_mut().expect("attributes allocated")[out_pos] = attrs[edge_index];
-                in_attrs.as_mut().expect("attributes allocated")[in_pos] = attrs[edge_index];
-            }
-        }
+        let ((out_indptr, out_indices, out_attrs), (in_indptr, in_indices, in_attrs)) = rayon::join(
+            || build_compressed(num_nodes, src, dst, edge_attr),
+            || build_compressed(num_nodes, dst, src, edge_attr),
+        );
 
         Ok(Self {
             csr: Arc::new(CsrGraph {
@@ -152,6 +130,32 @@ impl Graph {
     pub fn csr(&self) -> &CsrGraph {
         &self.csr
     }
+}
+
+fn build_compressed(
+    num_nodes: u32,
+    major: &[u32],
+    minor: &[u32],
+    edge_attr: Option<&[u32]>,
+) -> (Vec<u32>, Vec<u32>, Option<Vec<u32>>) {
+    let mut degrees = vec![0u32; num_nodes as usize];
+    for &node in major {
+        degrees[node as usize] += 1;
+    }
+    let indptr = prefix_sum(&degrees);
+    let mut indices = vec![0; major.len()];
+    let mut attrs = edge_attr.map(|_| vec![0; major.len()]);
+    let mut positions = indptr[..num_nodes as usize].to_vec();
+
+    for (edge_index, (&maj, &min)) in major.iter().zip(minor).enumerate() {
+        let pos = positions[maj as usize] as usize;
+        indices[pos] = min;
+        positions[maj as usize] += 1;
+        if let Some(attr) = edge_attr {
+            attrs.as_mut().expect("attributes allocated")[pos] = attr[edge_index];
+        }
+    }
+    (indptr, indices, attrs)
 }
 
 fn prefix_sum(degrees: &[u32]) -> Vec<u32> {

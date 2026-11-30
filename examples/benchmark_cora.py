@@ -5,7 +5,7 @@ import argparse
 import importlib.util
 import os
 import platform
-from statistics import median
+from statistics import median, stdev
 from time import perf_counter
 
 import certifi
@@ -34,7 +34,15 @@ def load_graph(dataset_name, root):
                 '`python -m pip install ".[benchmark]"`.'
             ) from error
 
-        dataset = PygNodePropPredDataset(name="ogbn-products", root=root)
+        safe_globals = getattr(torch.serialization, "safe_globals", None)
+        if safe_globals is None:
+            dataset = PygNodePropPredDataset(name="ogbn-products", root=root)
+        else:
+            from torch_geometric.data.data import DataEdgeAttr, DataTensorAttr
+            from torch_geometric.data.storage import GlobalStorage
+
+            with safe_globals([DataEdgeAttr, DataTensorAttr, GlobalStorage]):
+                dataset = PygNodePropPredDataset(name="ogbn-products", root=root)
         data = dataset[0]
         available_seeds = dataset.get_idx_split()["train"]
     return data, available_seeds
@@ -49,18 +57,21 @@ def count_seed_nodes(loader, *, is_rill, expected):
     return count
 
 
-def benchmark(loader, *, is_rill, seed_count, warmup, repeats):
-    for _ in range(warmup):
-        count_seed_nodes(loader, is_rill=is_rill, expected=seed_count)
+def measure_epoch(loader, *, is_rill, seed_count):
+    start = perf_counter()
+    count_seed_nodes(loader, is_rill=is_rill, expected=seed_count)
+    return perf_counter() - start
 
-    durations = []
-    for _ in range(repeats):
-        start = perf_counter()
-        count_seed_nodes(loader, is_rill=is_rill, expected=seed_count)
-        durations.append(perf_counter() - start)
 
+def summarize(durations, seed_count):
     epoch_seconds = median(durations)
-    return epoch_seconds, seed_count / epoch_seconds
+    return {
+        "median": epoch_seconds,
+        "stdev": stdev(durations) if len(durations) > 1 else 0.0,
+        "min": min(durations),
+        "max": max(durations),
+        "seeds_per_second": seed_count / epoch_seconds,
+    }
 
 
 def pyg_sampling_backend():
@@ -90,12 +101,23 @@ def main():
     )
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=1,
+        help="match PyTorch intra-op and Rill Rayon thread counts (default: 1)",
+    )
     parser.add_argument("--root", default=None)
     args = parser.parse_args()
     if args.batch_size <= 0 or args.warmup < 0 or args.repeats <= 0:
         parser.error("batch-size and repeats must be positive; warmup cannot be negative")
     if args.num_seeds is not None and args.num_seeds <= 0:
         parser.error("num-seeds must be positive")
+    if args.threads <= 0:
+        parser.error("threads must be positive")
+
+    os.environ["RAYON_NUM_THREADS"] = str(args.threads)
+    torch.set_num_threads(args.threads)
 
     backend = pyg_sampling_backend()
     root = args.root or ("/tmp/Cora" if args.dataset == "cora" else "/tmp/ogbn-products")
@@ -144,11 +166,10 @@ def main():
     pyg_setup_seconds = perf_counter() - started
 
     try:
+        count_seed_nodes(rill_loader, is_rill=True, expected=len(seeds))
         count_seed_nodes(pyg_loader, is_rill=False, expected=len(seeds))
     except ImportError as error:
-        raise SystemExit(
-            f"PyG sampling backend ({backend}) could not be loaded: {error}"
-        ) from error
+        raise SystemExit(f"Sampling backend ({backend}) could not be loaded: {error}") from error
 
     print(
         f"host={platform.platform()} ({platform.machine()}); "
@@ -157,7 +178,7 @@ def main():
     )
     print(
         f"torch_threads={torch.get_num_threads()}, "
-        f"RAYON_NUM_THREADS={os.environ.get('RAYON_NUM_THREADS', 'default')}, "
+        f"RAYON_NUM_THREADS={os.environ['RAYON_NUM_THREADS']}, "
         f"PyG num_workers=0"
     )
     print(
@@ -178,25 +199,40 @@ def main():
         "dataset download and loader construction are excluded."
     )
 
-    results = {}
-    for name, loader, is_rill in (
-        ("Rill", rill_loader, True),
-        ("PyG", pyg_loader, False),
-    ):
-        epoch_seconds, seeds_per_second = benchmark(
-            loader,
-            is_rill=is_rill,
-            seed_count=len(seeds),
-            warmup=args.warmup,
-            repeats=args.repeats,
-        )
-        results[name] = epoch_seconds
+    loaders = {
+        "Rill": (rill_loader, True),
+        "PyG": (pyg_loader, False),
+    }
+    for _ in range(args.warmup):
+        for name in ("Rill", "PyG"):
+            loader, is_rill = loaders[name]
+            measure_epoch(loader, is_rill=is_rill, seed_count=len(seeds))
+
+    durations = {"Rill": [], "PyG": []}
+    for repeat in range(args.repeats):
+        order = ("Rill", "PyG") if repeat % 2 == 0 else ("PyG", "Rill")
+        for name in order:
+            loader, is_rill = loaders[name]
+            durations[name].append(
+                measure_epoch(loader, is_rill=is_rill, seed_count=len(seeds))
+            )
+
+    results = {
+        name: summarize(samples, len(seeds)) for name, samples in durations.items()
+    }
+    for name, result in results.items():
         print(
-            f"{name}: median {epoch_seconds * 1000:.2f} ms/epoch, "
-            f"{seeds_per_second:.0f} seeds/s"
+            f"{name}: median {result['median'] * 1000:.2f} ms/epoch, "
+            f"stdev {result['stdev'] * 1000:.2f} ms, "
+            f"min {result['min'] * 1000:.2f} ms, "
+            f"max {result['max'] * 1000:.2f} ms, "
+            f"{result['seeds_per_second']:.0f} seeds/s"
         )
 
-    print(f"PyG/Rill loader speed ratio: {results['PyG'] / results['Rill']:.2f}x")
+    print(
+        "PyG/Rill loader speed ratio: "
+        f"{results['PyG']['median'] / results['Rill']['median']:.2f}x"
+    )
 
 
 if __name__ == "__main__":

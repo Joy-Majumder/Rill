@@ -11,6 +11,7 @@ use pyo3::types::{PyAny, PyDict, PyModule};
 use rand::prelude::SliceRandom;
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
+use rayon::prelude::*;
 use rill_core::graph::features::FeatureMatrix;
 use rill_core::{graph::Graph, sampler, tensor};
 
@@ -81,13 +82,14 @@ impl RillLoader {
             return Err(PyValueError::new_err("edge_index has an invalid shape"));
         }
         let num_edges = edge_shape[1];
-        let mut src = Vec::with_capacity(num_edges);
-        let mut dst = Vec::with_capacity(num_edges);
-        src.extend_from_slice(&edge_values[..num_edges]);
-        dst.extend_from_slice(&edge_values[num_edges..]);
+        let graph = Graph::from_coo(
+            num_nodes,
+            &edge_values[..num_edges],
+            &edge_values[num_edges..],
+            None,
+        )
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
         drop(edge_values);
-        let graph = Graph::from_coo(num_nodes, &src, &dst, None)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
 
         let feature_values = array_f32(py, &features_obj)?;
         let features = FeatureMatrix::from_dense(
@@ -287,7 +289,7 @@ fn array_u32(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<u32>> {
                 .as_slice()
                 .map_err(|error| PyValueError::new_err(error.to_string()))?;
             values
-                .iter()
+                .par_iter()
                 .map(|&value| {
                     u32::try_from(value).map_err(|_| {
                         PyValueError::new_err("edge_index values must be non-negative u32 node IDs")
@@ -305,7 +307,7 @@ fn array_u32(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<u32>> {
                 .as_slice()
                 .map_err(|error| PyValueError::new_err(error.to_string()))?;
             values
-                .iter()
+                .par_iter()
                 .map(|&value| {
                     u32::try_from(value).map_err(|_| {
                         PyValueError::new_err("edge_index values must be non-negative u32 node IDs")
