@@ -139,17 +139,17 @@ def count_seed_nodes(loader, *, is_rill, expected):
 
 
 def collect_batch_stats(loader, *, is_rill, expected):
-    """Validate seed count and return per-batch node/edge summary stats."""
+    """Validate seed count and return (batch_stats, tensor_layout)."""
     seed_count = 0
-    node_counts = []
-    edge_counts = []
-    tensor_info = None
+    node_counts: list[int] = []
+    edge_counts: list[int] = []
+    tensor_info: dict[str, str | bool] = {}
     for batch in loader:
         if is_rill:
-            x, edge_index, bs = batch["x"], batch["edge_index"], batch["batch_size"]
+            x, edge_index, bs = batch["x"], batch["edge_index"], int(batch["batch_size"])
         else:
-            x, edge_index, bs = batch.x, batch.edge_index, batch.batch_size
-        if tensor_info is None:
+            x, edge_index, bs = batch.x, batch.edge_index, int(batch.batch_size)
+        if not tensor_info:
             tensor_info = {
                 "x_dtype": str(x.dtype),
                 "x_contiguous": bool(x.is_contiguous()),
@@ -161,14 +161,14 @@ def collect_batch_stats(loader, *, is_rill, expected):
         edge_counts.append(int(edge_index.size(1)))
     if seed_count != expected:
         raise RuntimeError(f"loader yielded {seed_count} seeds; expected {expected}")
-    return {
-        "batches": len(node_counts),
-        "nodes_median": median(node_counts),
-        "nodes_mean": mean(node_counts),
-        "edges_median": median(edge_counts),
-        "edges_mean": mean(edge_counts),
-        **(tensor_info or {}),
+    stats: dict[str, float] = {
+        "batches": float(len(node_counts)),
+        "nodes_median": float(median(node_counts)),
+        "nodes_mean": float(mean(node_counts)),
+        "edges_median": float(median(edge_counts)),
+        "edges_mean": float(mean(edge_counts)),
     }
+    return stats, tensor_info
 
 
 def measure_epoch(loader, *, is_rill, seed_count):
@@ -343,8 +343,12 @@ def run_single(args):
 
     # Validation + subgraph equivalence pass
     try:
-        rill_stats = collect_batch_stats(rill_loader, is_rill=True, expected=len(seeds))
-        pyg_stats = collect_batch_stats(pyg_loader, is_rill=False, expected=len(seeds))
+        rill_stats, rill_layout = collect_batch_stats(
+            rill_loader, is_rill=True, expected=len(seeds)
+        )
+        pyg_stats, pyg_layout = collect_batch_stats(
+            pyg_loader, is_rill=False, expected=len(seeds)
+        )
     except ImportError as error:
         raise SystemExit(
             f"Sampling backend ({backend}) could not be loaded: {error}"
@@ -365,22 +369,34 @@ def run_single(args):
     nodes_ratio = rill_stats["nodes_median"] / pyg_stats["nodes_median"]
     edges_ratio = rill_stats["edges_median"] / pyg_stats["edges_median"]
     print(
-        f"batch equivalence ({rill_stats['batches']} batches): "
+        f"batch equivalence ({int(rill_stats['batches'])} batches): "
         f"Rill median {rill_stats['nodes_median']:.0f} nodes / {rill_stats['edges_median']:.0f} edges | "
         f"PyG median {pyg_stats['nodes_median']:.0f} nodes / {pyg_stats['edges_median']:.0f} edges "
         f"(Rill/PyG: {nodes_ratio:.3f}x nodes, {edges_ratio:.3f}x edges)"
     )
     if not (0.95 <= nodes_ratio <= 1.05 and 0.95 <= edges_ratio <= 1.05):
-        print(
-            f"WARNING: subgraph sizes differ by >5% (nodes={nodes_ratio:.3f}x, "
-            f"edges={edges_ratio:.3f}x); timing comparison may not be apples-to-apples."
+        msg = (
+            f"EQUIVALENCE FAILURE: subgraph sizes differ by >5% "
+            f"(nodes={nodes_ratio:.3f}x, edges={edges_ratio:.3f}x); "
+            f"timing comparison is not apples-to-apples."
         )
+        if args.skip_equiv_check:
+            print(f"WARNING (--skip-equiv-check): {msg}")
+        else:
+            raise SystemExit(f"ERROR: {msg}\nUse --skip-equiv-check to proceed anyway.")
+    dtype_match = rill_layout == pyg_layout
+    if not dtype_match:
+        msg = "EQUIVALENCE FAILURE: tensor dtype or contiguity mismatch."
+        if args.skip_equiv_check:
+            print(f"WARNING (--skip-equiv-check): {msg}")
+        else:
+            raise SystemExit(f"ERROR: {msg}\nUse --skip-equiv-check to proceed anyway.")
     print(
         f"tensor layout: "
-        f"Rill(x={rill_stats.get('x_dtype')}, contig={rill_stats.get('x_contiguous')}, "
-        f"edge={rill_stats.get('edge_dtype')}, contig={rill_stats.get('edge_contiguous')}) | "
-        f"PyG(x={pyg_stats.get('x_dtype')}, contig={pyg_stats.get('x_contiguous')}, "
-        f"edge={pyg_stats.get('edge_dtype')}, contig={pyg_stats.get('edge_contiguous')})"
+        f"Rill(x={rill_layout.get('x_dtype')}, contig={rill_layout.get('x_contiguous')}, "
+        f"edge={rill_layout.get('edge_dtype')}, contig={rill_layout.get('edge_contiguous')}) | "
+        f"PyG(x={pyg_layout.get('x_dtype')}, contig={pyg_layout.get('x_contiguous')}, "
+        f"edge={pyg_layout.get('edge_dtype')}, contig={pyg_layout.get('edge_contiguous')})"
     )
     print(f"loader construction: Rill={rill_setup_seconds:.3f}s, "
           f"PyG={pyg_setup_seconds:.3f}s")
@@ -499,8 +515,8 @@ def run_single(args):
             "pyg_setup_s": pyg_setup_seconds,
             "rill_peak_rss_mb": rill_rss,
             "pyg_peak_rss_mb": pyg_rss,
-            "rill_batch_stats": rill_stats,
-            "pyg_batch_stats": pyg_stats,
+            "rill_batch_stats": {**rill_stats, **rill_layout},
+            "pyg_batch_stats": {**pyg_stats, **pyg_layout},
         }
         if e2e_results is not None:
             output["e2e"] = e2e_results
@@ -543,6 +559,8 @@ def run_sweep(args):
             cmd += ["--root", args.root]
         if args.e2e:
             cmd.append("--e2e")
+        if args.skip_equiv_check:
+            cmd.append("--skip-equiv-check")
 
         subprocess.run(cmd, check=True)
 
@@ -625,7 +643,20 @@ def main():
         "--sweep-threads", default=None,
         help="Comma-separated thread counts for sweep (default: 1,4,8)",
     )
+    parser.add_argument(
+        "--skip-equiv-check", action="store_true",
+        help="Downgrade subgraph equivalence failure from error to warning",
+    )
     args = parser.parse_args()
+
+    if args.batch_size <= 0 or args.warmup < 0 or args.repeats <= 0:
+        parser.error("batch-size and repeats must be positive; warmup cannot be negative")
+    if args.num_seeds is not None and args.num_seeds <= 0:
+        parser.error("num-seeds must be positive")
+    if args.threads <= 0:
+        parser.error("threads must be positive")
+    if args.pyg_workers is not None and args.pyg_workers < 0:
+        parser.error("pyg-workers cannot be negative")
 
     if args.sweep:
         run_sweep(args)

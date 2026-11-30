@@ -9,7 +9,7 @@ issue or discussion first to align on scope.
 ```text
 .
 ├── examples/
-│   ├── benchmark_cora.py   # Cora and ogbn-products loader comparison
+│   ├── benchmark_loader.py  # Cora and ogbn-products loader comparison
 │   └── train_cora.py       # End-to-end GCN example
 ├── rill-core/
 │   └── src/
@@ -73,7 +73,7 @@ This downloads Cora on first use and needs network access.
 Use the benchmark scripts rather than timing isolated code fragments:
 
 ```bash
-python -m examples.benchmark_cora \
+python -m examples.benchmark_loader \
   --dataset cora \
   --warmup 3 \
   --repeats 10 \
@@ -84,7 +84,7 @@ For the larger in-memory graph:
 
 ```bash
 python -m pip install ".[dev,benchmark]"
-python -m examples.benchmark_cora \
+python -m examples.benchmark_loader \
   --dataset ogbn-products \
   --num-seeds 20000 \
   --warmup 3 \
