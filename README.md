@@ -98,7 +98,8 @@ excluded from per-epoch timings.
 Install the development dependencies and a PyG sampling backend compatible
 with the installed PyTorch, Python, and platform. See the [PyG installation
 guide](https://pytorch-geometric.readthedocs.io/en/stable/install/installation.html).
-For Cora:
+
+### Quick comparison (single-threaded)
 
 ```bash
 python -m examples.benchmark_cora \
@@ -108,8 +109,7 @@ python -m examples.benchmark_cora \
   --threads 1
 ```
 
-For a deterministic subset of `ogbn-products` training seeds, install the OGB
-extra and run:
+For a deterministic subset of `ogbn-products` training seeds:
 
 ```bash
 python -m pip install ".[dev,benchmark]"
@@ -121,26 +121,75 @@ python -m examples.benchmark_cora \
   --threads 1
 ```
 
-The benchmark alternates which loader runs first and reports median, sample
-standard deviation, minimum, and maximum epoch times. `--threads` sets both
-PyTorch intra-op and Rill's Rayon thread counts; PyG uses `num_workers=0`.
-Report the full output, including dataset, seed count, backend, and runtime
-versions. Compare results only when the workload and environment match.
+### Full benchmark (multi-thread scaling, end-to-end, memory)
+
+The full benchmark adds multi-thread scaling sweeps, end-to-end training
+epochs with a GraphSAGE model, peak RSS memory tracking, and
+percentile-based statistics:
+
+```bash
+# Single-thread run with end-to-end model timing
+python -m examples.benchmark_full \
+  --dataset ogbn-products \
+  --num-seeds 20000 \
+  --threads 1 \
+  --e2e
+
+# Full scaling sweep across thread counts (spawns subprocesses)
+python -m examples.benchmark_full \
+  --dataset ogbn-products \
+  --num-seeds 20000 \
+  --sweep \
+  --e2e
+```
+
+The sweep runs each thread count in a separate process (because
+`RAYON_NUM_THREADS` is read at Rust import time) and prints a scaling
+summary table. Use `--sweep-threads 1,2,4,8,16` to customize thread
+counts. Each PyG run uses `num_workers` matching the thread count.
+
+### Methodology
+
+The benchmark alternates which loader runs first and reports median, mean,
+sample standard deviation, minimum, maximum, and percentile (p5, p25, p75,
+p95) epoch times. `--threads` sets both PyTorch intra-op and Rill's Rayon
+thread counts. The single-threaded benchmark (`benchmark_cora.py`) uses
+`num_workers=0` for PyG; the full benchmark (`benchmark_full.py`) defaults
+to `num_workers=0` but supports `--pyg-workers` to match the thread count.
+
+Report the full output, including dataset, seed count, backend, runtime
+versions, and hardware. Compare results only when the workload and
+environment match.
 
 For PyTorch versions that use restricted checkpoint loading by default, the
 OGB path allowlists the PyG storage classes required by its processed graph.
 It does not opt into unrestricted pickle loading.
 
-This is a CPU loader benchmark, not an end-to-end training or GPU-utilization
-benchmark. A loader-only speed ratio does not imply the same training speedup.
-Results from different hosts (for example, a Mac and Kaggle) are not directly
-comparable. Rill keeps the full graph and feature matrix in memory; the
-in-memory implementation is not suitable for `ogbn-papers100M`.
+**Interpreting results:** This is a CPU loader benchmark, not an end-to-end
+training or GPU-utilization benchmark. A loader-only speed ratio does not
+imply the same training speedup. Use `--e2e` to measure total epoch time
+with a real model. Results from different hosts (for example, a Mac and
+Kaggle) are not directly comparable. Rill keeps the full graph and feature
+matrix in memory; the in-memory implementation is not suitable for
+`ogbn-papers100M`.
+
+**Loader construction time:** Rill builds CSR and CSC indexes during loader
+construction, which takes longer than PyG's deferred setup. This is a
+one-time cost amortized over all epochs. For 100 training epochs, 20s of
+construction adds 200 ms/epoch overhead.
 
 ## Development
 
 Contributor setup, test commands, code layout, and benchmark guidance are in
 [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+## AI disclosure
+
+Rill was built with significant assistance from AI coding tools.
+The architecture, design decisions, and research direction are human-driven;
+implementation, testing, benchmarking, and documentation were developed
+collaboratively with AI pair-programming. All code has been reviewed and tested
+by the author.
 
 ## License
 

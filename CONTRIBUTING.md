@@ -70,7 +70,7 @@ This downloads Cora on first use and needs network access.
 
 ## Benchmark methodology
 
-Use the benchmark script rather than timing isolated code fragments:
+Use the benchmark scripts rather than timing isolated code fragments:
 
 ```bash
 python -m examples.benchmark_cora \
@@ -90,6 +90,17 @@ python -m examples.benchmark_cora \
   --warmup 3 \
   --repeats 10 \
   --threads 1
+```
+
+For the full benchmark with multi-thread scaling, end-to-end model timing,
+and peak memory:
+
+```bash
+python -m examples.benchmark_full \
+  --dataset ogbn-products \
+  --num-seeds 20000 \
+  --sweep \
+  --e2e
 ```
 
 PyG also requires a `pyg-lib` or `torch-sparse` build compatible with the
