@@ -2,9 +2,17 @@
 
 **Rust-backed neighbor sampling for PyTorch.**
 
-[![CI](https://github.com/Joy-Majumder/Rill/actions/workflows/ci.yml/badge.svg)](https://github.com/Joy-Majumder/Rill/actions/workflows/ci.yml)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue.svg)](./LICENSE-MIT)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/downloads/)
+<p align="center">
+  <a href="https://github.com/Joy-Majumder/Rill/actions/workflows/ci.yml">
+    <img src="https://github.com/Joy-Majumder/Rill/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  </a>
+  <a href="./LICENSE-MIT">
+    <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0" />
+  </a>
+  <a href="https://www.python.org/downloads/">
+    <img src="https://img.shields.io/badge/python-3.8%2B-blue.svg" alt="Python 3.8+" />
+  </a>
+</p>
 
 Rill accelerates mini-batch GNN data loading by moving graph storage, multi-hop neighbor sampling, feature gathering, and batch assembly into a native Rust core. The Python GIL is released during all native work, and batches are handed to PyTorch via zero-copy DLPack tensors.
 
