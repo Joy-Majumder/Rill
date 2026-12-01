@@ -1,54 +1,59 @@
 # Contributing to Rill
 
-Thank you for considering a contribution. Rill is an early-stage project, so
-APIs and implementation details may change. For substantial changes, open an
-issue or discussion first to align on scope.
+Rill is performance-critical graph ML infrastructure. Every pull request is held to strict correctness, reproducibility, and code-quality standards.
 
-## Project layout
+For substantial features or architectural changes, open an issue or discussion **before** writing code to align on scope.
+
+---
+
+## Project Layout
 
 ```text
 .
 ├── examples/
-│   ├── benchmark_loader.py  # Cora and ogbn-products loader comparison
-│   └── train_cora.py       # End-to-end GCN example
+│   ├── benchmark_full.py     # Multi-thread sweep, E2E GraphSAGE, memory, equivalence
+│   ├── benchmark_loader.py   # Single-thread loader comparison (Cora / ogbn-products)
+│   └── train_cora.py         # End-to-end GCN example
 ├── rill-core/
 │   └── src/
-│       ├── graph.rs        # CSR/CSC graph and dense feature storage
-│       ├── sampler.rs      # Neighbor sampling and compact subgraphs
-│       └── tensor.rs       # Batch tensor assembly
+│       ├── graph.rs          # CSR/CSC graph and dense feature storage
+│       ├── sampler.rs        # Neighbor sampling and compact subgraphs
+│       └── tensor.rs         # Batch tensor assembly
 ├── rill-python/
-│   ├── rill/               # Python loader wrapper
-│   └── src/lib.rs          # PyO3 extension
+│   ├── rill/                 # Python RillLoader and RillBatch wrappers
+│   └── src/lib.rs            # PyO3 extension
 └── tests/
-    └── test_loader.py      # Python and PyG integration tests
+    └── test_loader.py        # Python and PyG integration tests
 ```
 
-## Development setup
+---
+
+## Development Setup
 
 Requirements:
 
-- Python 3.8 or newer.
-- A stable Rust toolchain and Cargo.
-- PyTorch 2.0 or newer and NumPy 1.22 or newer.
-
-Create and activate a virtual environment, then install the project and its
-development dependencies:
+- Python 3.8 or newer
+- Stable Rust toolchain and Cargo
+- PyTorch 2.0+ and NumPy 1.22+
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install ".[dev]"
-python -m pip install maturin
-maturin develop
 ```
 
-After changing Rust code, run `maturin develop` again to rebuild the Python
-extension in the active environment.
+After editing Rust code, rebuild the extension in your active environment:
 
-## Validation
+```bash
+python -m pip install --no-build-isolation --no-deps .
+```
 
-Run the Rust tests, formatter check, Clippy, and Python tests before submitting:
+---
+
+## Mandatory Validation Checks
+
+Every PR **must** pass all four checks locally before submission. Do not open a PR with failing formatting, warnings, or skipped tests:
 
 ```bash
 cargo fmt --all -- --check
@@ -57,99 +62,54 @@ cargo clippy --workspace --all-targets -- -D warnings
 python -m pytest -q
 ```
 
-The Python suite includes a PyG GCN optimizer-step integration test. Install
-the development dependencies first if PyG or pytest is unavailable.
-
-Run the Cora example when changing behavior that affects training:
+If your change affects training or batch structure, also run:
 
 ```bash
 python -m examples.train_cora
 ```
 
-This downloads Cora on first use and needs network access.
+---
 
-## Benchmark methodology
+## Strict Engineering Standards
 
-Use the benchmark scripts rather than timing isolated code fragments:
+1. **Architecture boundaries:** Graph storage, sampling, and tensor assembly belong in `rill-core`. Keep `rill-python` strictly for PyO3 bindings, validation, and Python wrappers.
+2. **Input validation:** Validate shapes, dtypes, and index ranges at API boundaries and return explicit, actionable errors—never panic on user input.
+3. **Tests required:** Every bug fix must include a regression test. Every new feature must include Rust unit tests (`rill-core`) and/or Python integration tests (`tests/test_loader.py`).
+4. **No scope creep:** Keep PRs focused on a single coherent change. Do not include unrelated refactors, formatting churn, or unrequested file edits.
+5. **Clean repository:** Never commit build artifacts, virtual environments, `.so`/`.pyd` binaries, `.zip` archives, `__pycache__/`, datasets, or temporary benchmark outputs.
 
-```bash
-python -m examples.benchmark_loader \
-  --dataset cora \
-  --warmup 3 \
-  --repeats 10 \
-  --threads 1
-```
+---
 
-For the larger in-memory graph:
+## Benchmark & Performance Claim Rules
 
-```bash
-python -m pip install ".[dev,benchmark]"
-python -m examples.benchmark_loader \
-  --dataset ogbn-products \
-  --num-seeds 20000 \
-  --warmup 3 \
-  --repeats 10 \
-  --threads 1
-```
+Unverified or cherry-picked performance claims will be rejected. For any PR claiming a speedup or memory reduction:
 
-For the full benchmark with multi-thread scaling, end-to-end model timing,
-and peak memory:
+1. **Use `examples/benchmark_full.py`** rather than isolated micro-snippets.
+2. **Prove equivalence:** Include the `batch equivalence` and `tensor layout` lines verifying that Rill and the baseline sample equivalent subgraphs (`0.95–1.05×`) with matching dtypes and contiguity.
+3. **Warm runs only:** Use `--warmup 3` and at least `--repeats 10` (never report cold `warmup=0, repeats=1` timings).
+4. **Full disclosure:** Paste the complete output—CPU/RAM/GPU hardware, software versions, thread counts, construction time, peak RSS, median/stdev/percentiles, and E2E totals.
+5. **No extrapolation:** Separate loader-only speedups from end-to-end training speedups, and do not generalize results to untested core counts or datasets.
 
-```bash
-python -m examples.benchmark_full \
-  --dataset ogbn-products \
-  --num-seeds 20000 \
-  --sweep \
-  --e2e
-```
+---
 
-PyG also requires a `pyg-lib` or `torch-sparse` build compatible with the
-installed PyTorch, Python, and platform. Use the official [PyG installation
-guide](https://pytorch-geometric.readthedocs.io/en/stable/install/installation.html).
+## AI-Assisted Contributions Policy
 
-For credible comparisons:
+Using AI coding tools (Claude, Gemini, Copilot, Cursor, etc.) is **allowed**, subject to strict human accountability:
 
-1. Keep dataset, seed IDs/count, fanouts, batch size, backend, and thread count
-   identical.
-2. Run both loaders in the same process and on the same host. The benchmark
-   alternates execution order, warms both loaders, and reports distribution
-   statistics.
-3. Retain the full output: runtime versions, hardware, thread settings, setup
-   times, medians, standard deviations, and ranges.
-4. Repeat the command in the same runtime before treating a small difference as
-   a performance result.
-5. Separate loader-only throughput from end-to-end training time, memory use,
-   and GPU utilization. Report each metric with its own methodology.
+1. **Strict human review required:** You must personally read, understand, and verify **every line** of code, test, and documentation in your PR. If you cannot explain why a line exists or how an edge case behaves, do not submit it.
+2. **No blind copy-paste:** Contributors are 100% responsible for correctness, memory safety (`unsafe` invariants, DLPack lifetimes), error handling, and benchmark accuracy.
+3. **Mandatory disclosure:** Clearly state in your PR description if AI tools were used to generate or assist with the submission.
+4. **Zero-tolerance for AI slop:** Unreviewed, hallucinated, bloated, or drive-by AI PRs—including PRs with fabricated benchmark numbers or failing CI—will be closed immediately without review.
 
-The default `--threads 1` matches PyTorch intra-op and Rill Rayon thread counts.
-Use the same explicit value when testing another setting. PyG is configured
-with `num_workers=0`; disclose this when presenting results. A loader speed
-ratio is specific to its workload and is not evidence of equivalent
-end-to-end training speedup.
+---
 
-Rill stores its graph and dense features in memory. The current implementation
-is intended for in-memory workloads; do not use `ogbn-papers100M` as a
-benchmark target without an out-of-core design.
+## Pull Request Checklist
 
-## Implementation guidelines
+Before opening a PR, confirm all of the following in your description:
 
-- Keep changes focused and preserve the documented loader contract.
-- Put graph storage and sampling logic in `rill-core`; keep Python integration
-  in `rill-python`.
-- Validate input shapes and ranges at API boundaries and return clear errors.
-- Add focused tests for behavior changes, including edge cases where relevant.
-- Avoid performance claims based only on microbenchmarks or one run. Include the
-  workload, environment, and measurement spread.
-- Do not commit generated build output, virtual environments, datasets, or
-  benchmark artifacts.
-
-## Pull requests
-
-Please include:
-
-- A concise description of the change and its motivation.
-- Tests and validation commands run.
-- Benchmark methodology and complete results for performance changes.
-- Any API changes or known limitations.
-
-Keep pull requests scoped to one coherent change where possible.
+- [ ] Concise summary of the change and motivation
+- [ ] All 4 mandatory checks (`cargo fmt`, `cargo test`, `cargo clippy`, `pytest`) pass locally
+- [ ] New tests added for behavior changes or bug fixes
+- [ ] Complete `benchmark_full.py` output included (if performance-related)
+- [ ] AI tool usage disclosed and every line human-reviewed
+- [ ] No build artifacts, datasets, or unrelated files included
