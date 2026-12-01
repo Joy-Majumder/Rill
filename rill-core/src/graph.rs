@@ -27,10 +27,10 @@ pub struct CscGraph {
     pub num_edges: u32,
 }
 
-/// A graph with eagerly-built outgoing and incoming adjacency indexes.
+/// A graph with incoming (CSC) and optional outgoing (CSR) adjacency indexes.
 #[derive(Debug, Clone)]
 pub struct Graph {
-    csr: Arc<CsrGraph>,
+    csr: Option<Arc<CsrGraph>>,
     csc: Arc<CscGraph>,
 }
 
@@ -42,30 +42,7 @@ impl Graph {
         dst: &[u32],
         edge_attr: Option<&[u32]>,
     ) -> Result<Self> {
-        if src.len() != dst.len() {
-            return Err(RillError::GraphConstruction(
-                "src and dst must have the same length".into(),
-            ));
-        }
-        if src.len() > u32::MAX as usize {
-            return Err(RillError::GraphConstruction(
-                "edge count exceeds the supported u32 range".into(),
-            ));
-        }
-        if edge_attr.is_some_and(|attr| attr.len() != src.len()) {
-            return Err(RillError::GraphConstruction(
-                "edge_attr must have the same length as src and dst".into(),
-            ));
-        }
-        if src
-            .par_iter()
-            .chain(dst.par_iter())
-            .any(|&node| node >= num_nodes)
-        {
-            return Err(RillError::GraphConstruction(
-                "edge endpoint is outside the graph's node range".into(),
-            ));
-        }
+        validate_coo(num_nodes, src, dst, edge_attr)?;
 
         let num_edges = src.len() as u32;
         let ((out_indptr, out_indices, out_attrs), (in_indptr, in_indices, in_attrs)) = rayon::join(
@@ -74,13 +51,13 @@ impl Graph {
         );
 
         Ok(Self {
-            csr: Arc::new(CsrGraph {
+            csr: Some(Arc::new(CsrGraph {
                 indptr: out_indptr,
                 indices: out_indices,
                 edge_attr: out_attrs,
                 num_nodes,
                 num_edges,
-            }),
+            })),
             csc: Arc::new(CscGraph {
                 indptr: in_indptr,
                 indices: in_indices,
@@ -91,14 +68,39 @@ impl Graph {
         })
     }
 
-    /// Kept for compatibility; CSC is already built by `from_coo`.
+    /// Build only the CSC (incoming) index from a COO edge list.
+    pub fn from_coo_csc(
+        num_nodes: u32,
+        src: &[u32],
+        dst: &[u32],
+        edge_attr: Option<&[u32]>,
+    ) -> Result<Self> {
+        validate_coo(num_nodes, src, dst, edge_attr)?;
+
+        let num_edges = src.len() as u32;
+        let (in_indptr, in_indices, in_attrs) = build_compressed(num_nodes, dst, src, edge_attr);
+
+        Ok(Self {
+            csr: None,
+            csc: Arc::new(CscGraph {
+                indptr: in_indptr,
+                indices: in_indices,
+                edge_attr: in_attrs,
+                num_nodes,
+                num_edges,
+            }),
+        })
+    }
+
+    /// Kept for compatibility; CSC is already built by `from_coo` and `from_coo_csc`.
     pub fn build_csc(&mut self) {}
 
     #[inline]
     pub fn neighbors_out(&self, node: u32) -> &[u32] {
-        let start = self.csr.indptr[node as usize] as usize;
-        let end = self.csr.indptr[node as usize + 1] as usize;
-        &self.csr.indices[start..end]
+        let csr = self.csr();
+        let start = csr.indptr[node as usize] as usize;
+        let end = csr.indptr[node as usize + 1] as usize;
+        &csr.indices[start..end]
     }
 
     #[inline]
@@ -110,26 +112,57 @@ impl Graph {
 
     #[inline]
     pub fn edge_attr_out(&self, node: u32) -> Option<&[u32]> {
-        self.csr.edge_attr.as_ref().map(|attr| {
-            let start = self.csr.indptr[node as usize] as usize;
-            let end = self.csr.indptr[node as usize + 1] as usize;
+        let csr = self.csr();
+        csr.edge_attr.as_ref().map(|attr| {
+            let start = csr.indptr[node as usize] as usize;
+            let end = csr.indptr[node as usize + 1] as usize;
             &attr[start..end]
         })
     }
 
     #[inline]
     pub fn num_nodes(&self) -> u32 {
-        self.csr.num_nodes
+        self.csc.num_nodes
     }
 
     #[inline]
     pub fn num_edges(&self) -> u32 {
-        self.csr.num_edges
+        self.csc.num_edges
     }
 
     pub fn csr(&self) -> &CsrGraph {
-        &self.csr
+        self.csr
+            .as_deref()
+            .expect("CSR index was not built for CSC-only graph")
     }
+}
+
+fn validate_coo(num_nodes: u32, src: &[u32], dst: &[u32], edge_attr: Option<&[u32]>) -> Result<()> {
+    if src.len() != dst.len() {
+        return Err(RillError::GraphConstruction(
+            "src and dst must have the same length".into(),
+        ));
+    }
+    if src.len() > u32::MAX as usize {
+        return Err(RillError::GraphConstruction(
+            "edge count exceeds the supported u32 range".into(),
+        ));
+    }
+    if edge_attr.is_some_and(|attr| attr.len() != src.len()) {
+        return Err(RillError::GraphConstruction(
+            "edge_attr must have the same length as src and dst".into(),
+        ));
+    }
+    if src
+        .par_iter()
+        .chain(dst.par_iter())
+        .any(|&node| node >= num_nodes)
+    {
+        return Err(RillError::GraphConstruction(
+            "edge endpoint is outside the graph's node range".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn build_compressed(
@@ -285,6 +318,15 @@ mod tests {
         assert_eq!(gathered[[0, 0]], (700 * 128) as f32);
         assert_eq!(gathered[[0, 127]], (701 * 128 - 1) as f32);
         assert_eq!(gathered[[1, 0]], 0.0);
+    }
+
+    #[test]
+    fn builds_csc_only_without_csr() {
+        let graph = Graph::from_coo_csc(4, &[0, 2, 1], &[1, 1, 3], None).unwrap();
+        assert_eq!(graph.num_nodes(), 4);
+        assert_eq!(graph.num_edges(), 3);
+        assert_eq!(graph.neighbors_in(1), &[0, 2]);
+        assert_eq!(graph.neighbors_in(3), &[1]);
     }
 
     #[test]

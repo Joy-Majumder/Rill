@@ -43,7 +43,7 @@ impl RillLoader {
     fn new(
         py: Python<'_>,
         data: &Bound<'_, PyAny>,
-        num_neighbors: Vec<u32>,
+        num_neighbors: Vec<i64>,
         batch_size: usize,
         shuffle: bool,
         seed: u64,
@@ -54,6 +54,20 @@ impl RillLoader {
                 "num_neighbors must contain at least one hop",
             ));
         }
+        let num_neighbors: Vec<u32> = num_neighbors
+            .into_iter()
+            .map(|fanout| {
+                if fanout == -1 {
+                    Ok(u32::MAX)
+                } else {
+                    u32::try_from(fanout).map_err(|_| {
+                        PyValueError::new_err(
+                            "num_neighbors entries must be -1 (all) or non-negative u32 integers",
+                        )
+                    })
+                }
+            })
+            .collect::<PyResult<_>>()?;
         if batch_size == 0 {
             return Err(PyValueError::new_err(
                 "batch_size must be greater than zero",
@@ -82,7 +96,7 @@ impl RillLoader {
             return Err(PyValueError::new_err("edge_index has an invalid shape"));
         }
         let num_edges = edge_shape[1];
-        let graph = Graph::from_coo(
+        let graph = Graph::from_coo_csc(
             num_nodes,
             &edge_values[..num_edges],
             &edge_values[num_edges..],

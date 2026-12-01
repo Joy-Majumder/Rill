@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "rill-gnn"
-version = "0.1.0"
+version = "0.2.0"
 description = "Rust-backed neighbor sampling for PyTorch with zero-copy DLPack batch handoff"
 readme = "README.md"
 license = {text = "MIT OR Apache-2.0"}

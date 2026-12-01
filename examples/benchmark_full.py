@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Full benchmark: loader throughput, multi-thread scaling, end-to-end training, memory.
 
-This extends benchmark_cora.py with:
+This extends benchmark_loader.py with:
   - Multi-thread sweep: Rill RAYON_NUM_THREADS and PyG num_workers at {1, 4, 8}.
   - Percentile-based statistics (p5, p25, p50/median, p75, p95) alongside
     mean, stdev, min, max.  Median is the primary metric; mean is reported
@@ -98,28 +98,35 @@ def get_peak_rss_mb():
 
 def load_graph(dataset_name, root):
     import torch
-    from torch_geometric.datasets import Planetoid
 
     if dataset_name == "cora":
+        from torch_geometric.datasets import Planetoid
+
         dataset = Planetoid(root=root, name="Cora")
         data = dataset[0]
         available_seeds = torch.arange(int(data.num_nodes))
+    elif dataset_name == "reddit":
+        from torch_geometric.datasets import Reddit
+
+        dataset = Reddit(root=root)
+        data = dataset[0]
+        available_seeds = data.train_mask.nonzero(as_tuple=False).view(-1)
     else:
         try:
             from ogb.nodeproppred import PygNodePropPredDataset
         except ImportError as error:
             raise SystemExit(
-                "The ogbn-products benchmark requires `ogb`; install with "
+                f"The {dataset_name} benchmark requires `ogb`; install with "
                 '`python -m pip install ".[benchmark]"`.'
             ) from error
         safe_globals = getattr(torch.serialization, "safe_globals", None)
         if safe_globals is None:
-            dataset = PygNodePropPredDataset(name="ogbn-products", root=root)
+            dataset = PygNodePropPredDataset(name=dataset_name, root=root)
         else:
             from torch_geometric.data.data import DataEdgeAttr, DataTensorAttr
             from torch_geometric.data.storage import GlobalStorage
             with safe_globals([DataEdgeAttr, DataTensorAttr, GlobalStorage]):
-                dataset = PygNodePropPredDataset(name="ogbn-products", root=root)
+                dataset = PygNodePropPredDataset(name=dataset_name, root=root)
         data = dataset[0]
         available_seeds = dataset.get_idx_split()["train"]
     return data, available_seeds
@@ -284,7 +291,7 @@ def run_single(args):
     torch.set_num_threads(args.threads)
 
     backend = pyg_sampling_backend()
-    root = args.root or ("/tmp/Cora" if args.dataset == "cora" else "/tmp/ogbn-products")
+    root = args.root or f"/tmp/{args.dataset}"
     data, available_seeds = load_graph(args.dataset, root)
 
     if args.num_seeds is None:
@@ -612,7 +619,11 @@ def main():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--dataset", choices=("cora", "ogbn-products"), default="cora")
+    parser.add_argument(
+        "--dataset",
+        choices=("cora", "reddit", "ogbn-arxiv", "ogbn-products"),
+        default="cora",
+    )
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--num-seeds", type=int, default=None)
     parser.add_argument("--warmup", type=int, default=3)

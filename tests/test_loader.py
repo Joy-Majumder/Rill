@@ -163,3 +163,37 @@ def test_loader_rejects_invalid_edges():
     data["edge_index"] = torch.tensor([[4], [0]], dtype=torch.long)
     with pytest.raises(ValueError, match="outside the graph"):
         RillLoader(data, num_neighbors=[1])
+
+
+def test_loader_supports_attribute_access_and_to_device():
+    loader = RillLoader(
+        graph_data(),
+        num_neighbors=[2],
+        batch_size=2,
+        shuffle=False,
+        input_nodes=[1, 3],
+    )
+    batch = next(iter(loader)).to("cpu")
+
+    assert batch.batch_size == 2
+    assert torch.equal(batch.x, batch["x"])
+    assert torch.equal(batch.edge_index, batch["edge_index"])
+    assert torch.equal(batch.n_id, batch["n_id"])
+    assert torch.equal(batch.y, batch["y"])
+    with pytest.raises(AttributeError):
+        _ = batch.missing_key
+
+
+def test_loader_supports_all_neighbors_fanout():
+    loader = RillLoader(
+        graph_data(),
+        num_neighbors=[-1],
+        batch_size=1,
+        shuffle=False,
+        input_nodes=[1],
+    )
+    batch = next(iter(loader))
+    assert batch.edge_index.shape == (2, 2)
+
+    with pytest.raises(ValueError, match="num_neighbors"):
+        RillLoader(graph_data(), num_neighbors=[-2])
