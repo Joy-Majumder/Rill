@@ -8,6 +8,9 @@
   <a href="https://pypi.org/project/rill-gnn/">
     <img src="https://img.shields.io/pypi/v/rill-gnn.svg" alt="PyPI" />
   </a>
+  <a href="https://pepy.tech/projects/rill-gnn">
+    <img src="https://static.pepy.tech/badge/rill-gnn" alt="Downloads" />
+  </a>
   <a href="https://github.com/Joy-Majumder/Rill/actions/workflows/ci.yml">
     <img src="https://github.com/Joy-Majumder/Rill/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </a>
