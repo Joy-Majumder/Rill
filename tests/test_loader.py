@@ -176,6 +176,9 @@ def test_loader_supports_attribute_access_and_to_device():
     batch = next(iter(loader)).to("cpu")
 
     assert batch.batch_size == 2
+    assert batch.num_nodes == int(batch.x.size(0))
+    assert batch.num_edges == int(batch.edge_index.size(1))
+    assert len(loader) == 1
     assert torch.equal(batch.x, batch["x"])
     assert torch.equal(batch.edge_index, batch["edge_index"])
     assert torch.equal(batch.n_id, batch["n_id"])
@@ -197,3 +200,54 @@ def test_loader_supports_all_neighbors_fanout():
 
     with pytest.raises(ValueError, match="num_neighbors"):
         RillLoader(graph_data(), num_neighbors=[-2])
+
+
+def test_loader_supports_sampling_with_replacement():
+    loader = RillLoader(
+        graph_data(),
+        num_neighbors=[5],
+        batch_size=1,
+        shuffle=False,
+        input_nodes=[1],
+        replace=True,
+    )
+    batch = next(iter(loader))
+    assert batch.edge_index.shape == (2, 5)
+
+
+def test_loader_gathers_edge_attr_1d_and_2d():
+    data_1d = graph_data()
+    data_1d["edge_attr"] = torch.tensor([10.0, 20.0, 30.0])
+    batch_1d = next(
+        iter(
+            RillLoader(
+                data_1d,
+                num_neighbors=[2],
+                batch_size=2,
+                shuffle=False,
+                input_nodes=[1, 3],
+            )
+        )
+    )
+    assert batch_1d.edge_attr.shape == (3,)
+    node_ids = batch_1d.n_id.tolist()
+    edge_map = {
+        (node_ids[src], node_ids[dst]): float(attr)
+        for (src, dst), attr in zip(batch_1d.edge_index.t().tolist(), batch_1d.edge_attr.tolist())
+    }
+    assert edge_map == {(0, 1): 10.0, (2, 1): 20.0, (1, 3): 30.0}
+
+    data_2d = graph_data()
+    data_2d["edge_attr"] = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+    batch_2d = next(
+        iter(
+            RillLoader(
+                data_2d,
+                num_neighbors=[2],
+                batch_size=2,
+                shuffle=False,
+                input_nodes=[1, 3],
+            )
+        )
+    )
+    assert batch_2d.edge_attr.shape == (3, 2)

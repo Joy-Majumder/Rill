@@ -21,10 +21,16 @@ struct Labels {
     is_vector: bool,
 }
 
+struct EdgeFeatures {
+    matrix: FeatureMatrix,
+    is_vector: bool,
+}
+
 #[pyclass]
 struct RillLoader {
     graph: Graph,
     features: FeatureMatrix,
+    edge_features: Option<EdgeFeatures>,
     labels: Option<Labels>,
     input_nodes: Vec<u32>,
     order: Vec<u32>,
@@ -32,6 +38,7 @@ struct RillLoader {
     batch_size: usize,
     cursor: usize,
     shuffle: bool,
+    replace: bool,
     seed: u64,
     epoch: u64,
 }
@@ -39,7 +46,8 @@ struct RillLoader {
 #[pymethods]
 impl RillLoader {
     #[new]
-    #[pyo3(signature = (data, num_neighbors, batch_size=1024, shuffle=true, seed=42, input_nodes=None))]
+    #[pyo3(signature = (data, num_neighbors, batch_size=1024, shuffle=true, seed=42, input_nodes=None, replace=false))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         data: &Bound<'_, PyAny>,
@@ -48,6 +56,7 @@ impl RillLoader {
         shuffle: bool,
         seed: u64,
         input_nodes: Option<&Bound<'_, PyAny>>,
+        replace: bool,
     ) -> PyResult<Self> {
         if num_neighbors.is_empty() {
             return Err(PyValueError::new_err(
@@ -96,11 +105,46 @@ impl RillLoader {
             return Err(PyValueError::new_err("edge_index has an invalid shape"));
         }
         let num_edges = edge_shape[1];
+        let edge_features = optional_value(data, "edge_attr")?
+            .map(|value| {
+                let shape = array_shape(py, &value)?;
+                if !(shape.len() == 1 || shape.len() == 2) || shape[0] != num_edges {
+                    return Err(PyValueError::new_err(
+                        "edge_attr must have shape (num_edges,) or (num_edges, num_edge_features)",
+                    ));
+                }
+                let width = shape.get(1).copied().unwrap_or(1);
+                if width == 0 {
+                    return Err(PyValueError::new_err(
+                        "edge_attr must contain at least one feature",
+                    ));
+                }
+                let values = array_f32(py, &value)?;
+                let edge_count = u32::try_from(num_edges)
+                    .map_err(|_| PyValueError::new_err("edge_attr has too many rows"))?;
+                let col_count = u32::try_from(width)
+                    .map_err(|_| PyValueError::new_err("edge_attr has too many columns"))?;
+                let matrix = FeatureMatrix::from_dense(values, edge_count, col_count)
+                    .map_err(|error| PyValueError::new_err(error.to_string()))?;
+                Ok(EdgeFeatures {
+                    matrix,
+                    is_vector: shape.len() == 1,
+                })
+            })
+            .transpose()?;
+
+        let edge_ids: Option<Vec<u32>> = if edge_features.is_some() {
+            let edge_count = u32::try_from(num_edges)
+                .map_err(|_| PyValueError::new_err("edge_index has too many edges"))?;
+            Some((0..edge_count).collect())
+        } else {
+            None
+        };
         let graph = Graph::from_coo_csc(
             num_nodes,
             &edge_values[..num_edges],
             &edge_values[num_edges..],
-            None,
+            edge_ids.as_deref(),
         )
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
         drop(edge_values);
@@ -157,6 +201,7 @@ impl RillLoader {
         Ok(Self {
             graph,
             features,
+            edge_features,
             labels,
             input_nodes: input_nodes.clone(),
             order: input_nodes,
@@ -164,9 +209,14 @@ impl RillLoader {
             batch_size,
             cursor: 0,
             shuffle,
+            replace,
             seed,
             epoch: 0,
         })
+    }
+
+    fn __len__(&self) -> usize {
+        self.input_nodes.len().div_ceil(self.batch_size)
     }
 
     fn reset(&mut self) {
@@ -192,14 +242,20 @@ impl RillLoader {
 
         let computed = py
             .allow_threads(|| -> rill_core::Result<_> {
-                let sampled = sampler::sample_k_hops(
+                let sampled = sampler::sample_k_hops_with_options(
                     &self.graph,
                     &seeds,
                     &self.num_neighbors,
                     self.seed.wrapping_add(self.epoch),
+                    self.replace,
                 )?;
                 let features = tensor::assemble_feature_tensor(&self.features, &sampled.nodes)?;
                 let edge_index = tensor::assemble_edge_index(&sampled.edge_index)?;
+                let edge_attr = self
+                    .edge_features
+                    .as_ref()
+                    .map(|ef| tensor::assemble_feature_tensor(&ef.matrix, &sampled.edge_ids))
+                    .transpose()?;
                 let node_ids = tensor::assemble_node_ids(&sampled.nodes);
                 let labels = self
                     .labels
@@ -209,14 +265,29 @@ impl RillLoader {
                         tensor::assemble_labels(&labels.values, labels.width, seed_nodes)
                     })
                     .transpose()?;
-                Ok((sampled.batch_size, features, edge_index, node_ids, labels))
+                Ok((
+                    sampled.batch_size,
+                    features,
+                    edge_index,
+                    edge_attr,
+                    node_ids,
+                    labels,
+                ))
             })
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
-        let (batch_size, features, edge_index, node_ids, labels) = computed;
+        let (batch_size, features, edge_index, edge_attr, node_ids, labels) = computed;
 
         let batch = PyDict::new_bound(py);
         batch.set_item("x", features.into_pyarray_bound(py))?;
         batch.set_item("edge_index", edge_index.into_pyarray_bound(py))?;
+        if let (Some(ef), Some(selected)) = (&self.edge_features, edge_attr) {
+            if ef.is_vector {
+                let values = Array1::from_iter(selected.column(0).iter().copied());
+                batch.set_item("edge_attr", values.into_pyarray_bound(py))?;
+            } else {
+                batch.set_item("edge_attr", selected.into_pyarray_bound(py))?;
+            }
+        }
         batch.set_item("n_id", node_ids.into_pyarray_bound(py))?;
         batch.set_item("batch_size", batch_size)?;
 

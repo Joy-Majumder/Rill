@@ -4,9 +4,7 @@
 
 **Rust-backed neighbor sampling for PyTorch.**
 
-</div>
-
-<p align="center">
+<p>
   <a href="https://pypi.org/project/rill-gnn/">
     <img src="https://img.shields.io/pypi/v/rill-gnn.svg" alt="PyPI" />
   </a>
@@ -20,6 +18,8 @@
     <img src="https://img.shields.io/badge/python-3.8%2B-blue.svg" alt="Python 3.8+" />
   </a>
 </p>
+
+</div>
 
 Rill accelerates mini-batch GNN data loading by moving graph storage, multi-hop neighbor sampling, feature gathering, and batch assembly into a native Rust core. The Python GIL is released during all native work, and batches are handed to PyTorch via zero-copy DLPack tensors.
 
@@ -35,14 +35,78 @@ On `ogbn-products` (2.4M nodes, 124M edges) and `ogbn-arxiv` (169K nodes, 1.17M 
 
 ---
 
+## Installation
+
+```bash
+pip install rill-gnn
+```
+
+To build from source (requires a stable Rust toolchain):
+
+```bash
+python -m pip install .
+```
+
+**Requirements:** Python 3.8+, PyTorch 2.0+, NumPy 1.22+.
+
+---
+
+## Quick Start
+
+`RillLoader` accepts any mapping or object (such as a PyG `Data` object) with `edge_index`, `x`, and optional `edge_attr` and `y`:
+
+```python
+import torch.nn.functional as F
+from rill import RillLoader
+
+loader = RillLoader(
+    data,
+    num_neighbors=[10, 10],
+    batch_size=1024,
+    input_nodes=data.train_mask,
+    shuffle=True,
+    seed=42,
+)
+
+for batch in loader:
+    batch = batch.to(device)
+    out = model(batch.x, batch.edge_index)
+    loss = F.cross_entropy(out[: batch.batch_size], batch.y.view(-1))
+    loss.backward()
+```
+
+### API Reference
+
+`RillLoader(data, num_neighbors, batch_size=1024, shuffle=True, seed=42, input_nodes=None, replace=False)`
+
+- Supports `len(loader)` (e.g., for `tqdm` progress bars) and deterministic per-epoch shuffling.
+- `num_neighbors` accepts positive integers or `-1` (sample all inbound neighbors at that hop).
+- `input_nodes` accepts node IDs or a boolean mask.
+- `replace=True` enables sampling with replacement.
+
+Each iteration yields a `RillBatch` supporting both attribute access (`batch.x`, `batch.to(device)`, `batch.num_nodes`, `batch.num_edges`) and dictionary access (`batch["x"]`):
+
+| Field | Shape / Type | Description |
+| --- | --- | --- |
+| `x` | `(num_sampled_nodes, num_features)` `float32` | Node features for the sampled subgraph. |
+| `edge_index` | `(2, num_sampled_edges)` `int64` | Local `[source, target]` inbound edges (`source -> target`). |
+| `edge_attr` | `(num_sampled_edges, ...)` `float32` *(optional)* | Edge features for the sampled edges. |
+| `n_id` | `(num_sampled_nodes,)` `int64` | Original graph node IDs. |
+| `batch_size` | `int` | Number of unique seed nodes at the start of the batch. |
+| `num_nodes` | `int` | Total number of sampled nodes in the batch. |
+| `num_edges` | `int` | Total number of sampled edges in the batch. |
+| `y` | `(batch_size, ...)` `int64` *(optional)* | Labels for the seed nodes only. |
+
+---
+
 ## Benchmarks
 
-All timings are medians over 10 timed repeats after 3 warmup epochs on `ogbn-products` (`2,449,029` nodes, `123,718,280` edges), `20,000` training seeds, fanout `[10, 10]`, batch size `256`.
+All timings are medians over 10 timed repeats after 3 warmup epochs (`20,000` training seeds, fanout `[10, 10]`, batch size `256`).
 Reproduce with [`examples/benchmark_full.py`](./examples/benchmark_full.py).
 
-### Controlled comparison
+### 1. Controlled Equivalence
 
-Both loaders sample the same workload and emit identical tensor formats (medians across all 79 batches):
+Both loaders sample the same workload and emit identical tensor formats (medians across all 79 batches on `ogbn-products`):
 
 | Loader | Median nodes / batch | Median edges / batch | `x` dtype / contiguous | `edge_index` dtype / contiguous |
 | --- | ---: | ---: | --- | --- |
@@ -50,7 +114,7 @@ Both loaders sample the same workload and emit identical tensor formats (medians
 | **PyG (`pyg_lib`)** | 24,673 | 27,582 | `float32` / `True` | `int64` / `True` |
 | **Ratio (Rill / PyG)** | **0.999×** | **1.000×** | **Match** | **Match** |
 
-### Loader and end-to-end epoch timing (`ogbn-products`)
+### 2. `ogbn-products` (2,449,029 nodes, 123,718,280 edges)
 
 | Threads | Rill loader | PyG loader | Loader speedup | Rill E2E | PyG E2E | E2E speedup |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -58,7 +122,7 @@ Both loaders sample the same workload and emit identical tensor formats (medians
 | 4 | 434 ms | 3,553 ms | **8.18×** | 1,125 ms | 3,822 ms | **3.40×** |
 | 8\* | 432 ms | 4,823 ms | 11.17× | 1,149 ms | 5,180 ms | 4.51× |
 
-### Generalization (`ogbn-arxiv`: 169,343 nodes, 1,166,243 edges)
+### 3. `ogbn-arxiv` (169,343 nodes, 1,166,243 edges)
 
 Equivalence: `3,472` vs `3,466` nodes/batch (`1.002×`), `3,819` vs `3,806` edges/batch (`1.003×`), identical `float32` / `int64` contiguous tensors.
 
@@ -72,7 +136,7 @@ Equivalence: `3,472` vs `3,466` nodes/batch (`1.002×`), `3,819` vs `3,806` edge
 
 `E2E` measures the full training epoch: batch loading + host-to-device transfer + 2-layer GraphSAGE (`hidden=256`) forward, loss, backward, and optimizer step. Only E2E totals are compared head-to-head; PyG's multi-worker IPC and background CPU contention affect both transfer (`562 ms` vs `185 ms` at 4 threads on `ogbn-products`) and model execution.
 
-### Peak host memory & one-time construction (`ogbn-products`)
+### 4. Peak Host Memory & Construction (`ogbn-products`)
 
 | Metric | Threads | Rill | PyG | Delta |
 | --- | ---: | ---: | ---: | ---: |
@@ -97,72 +161,16 @@ Rill eagerly builds its CSC index and copies node features into Rust-managed mem
 
 ---
 
-## Installation
-
-```bash
-pip install rill-gnn
-```
-
-To build from source (requires a stable Rust toolchain):
-
-```bash
-python -m pip install .
-```
-
-**Requirements:** Python 3.8+, PyTorch 2.0+, NumPy 1.22+.
-
----
-
-## Quick Start
-
-`RillLoader` accepts any mapping or object (such as a PyG `Data` object) with `edge_index`, `x`, and optional `y`:
-
-```python
-import torch.nn.functional as F
-from rill import RillLoader
-
-loader = RillLoader(
-    data,
-    num_neighbors=[10, 10],
-    batch_size=1024,
-    input_nodes=data.train_mask,
-    shuffle=True,
-    seed=42,
-)
-
-for batch in loader:
-    batch = batch.to(device)
-    out = model(batch.x, batch.edge_index)
-    loss = F.cross_entropy(out[: batch.batch_size], batch.y.view(-1))
-    loss.backward()
-```
-
-### Batch schema
-
-| Key | Shape / Type | Description |
-| --- | --- | --- |
-| `x` | `(num_sampled_nodes, num_features)` `float32` | Node features for the sampled subgraph. |
-| `edge_index` | `(2, num_sampled_edges)` `int64` | Local `[source, target]` inbound edges (`source -> target`). |
-| `n_id` | `(num_sampled_nodes,)` `int64` | Original graph node IDs. |
-| `batch_size` | `int` | Number of unique seed nodes at the start of the batch. |
-| `y` | `(batch_size, ...)` `int64` *(optional)* | Labels for the seed nodes only. |
-
----
-
 ## Scope & Limitations
 
-**Supported today:**
-- In-memory homogeneous graphs (`edge_index` + dense `float32` node features `x` + optional integer labels `y`)
-- Inbound multi-hop neighbor sampling (`num_neighbors` list per hop, including `-1` for all neighbors)
-- Seed selection via node IDs or boolean mask (`input_nodes`)
-- Deterministic per-epoch shuffling and sampling (`seed`)
-- Drop-in `RillBatch` supporting both dict (`batch["x"]`) and attribute (`batch.x`, `batch.to(device)`) access
-
-**Not yet supported:**
-- Heterogeneous graphs (`HeteroData`), edge features (`edge_attr`), or link prediction (`LinkNeighborLoader`)
-- Sampling with replacement in `RillLoader` (`replace=True`)
-- Out-of-core / disk-backed graphs (e.g., `ogbn-papers100M`)
-- Multi-thread scaling beyond 4 physical cores and GPU SM occupancy have not yet been benchmarked
+| Area | Status |
+| --- | --- |
+| Homogeneous in-memory graphs (`x`, `edge_index`, optional `edge_attr`, `y`) | Supported |
+| Multi-hop inbound sampling (`num_neighbors`, `-1` all-neighbors, `replace=True`) | Supported |
+| Drop-in `RillBatch` (`batch.x`, `batch["x"]`, `batch.to(device)`) & `len(loader)` | Supported |
+| Heterogeneous graphs (`HeteroData`) & link prediction (`LinkNeighborLoader`) | Planned (Phase 2) |
+| Out-of-core / disk-backed graphs (e.g., `ogbn-papers100M`) | Planned (Phase 3) |
+| 16+ core scaling & GPU SM occupancy benchmarks | Not yet benchmarked |
 
 ---
 
@@ -199,8 +207,9 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, Rust/Python test
 ## Roadmap
 
 - Zero-copy feature buffer borrowing (eliminate host feature copy on construction)
-- `edge_attr` gathering and sampling with replacement in `RillLoader`
-- Multi-node/16+ core scaling benchmarks and additional datasets (`ogbn-arxiv`, `Reddit`)
+- Heterogeneous graph (`HeteroData`) and edge-centric (`LinkNeighborLoader`) sampling
+- Out-of-core / memory-mapped graph storage for `ogbn-papers100M`
+- 16+ core scaling and `Reddit` benchmarks
 
 ---
 

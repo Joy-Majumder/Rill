@@ -38,6 +38,7 @@ impl Default for SampleConfig {
 pub struct SampleOutput {
     pub nodes: Vec<u32>,
     pub edge_index: Vec<[u32; 2]>,
+    pub edge_ids: Vec<u32>,
     pub batch_size: usize,
 }
 
@@ -78,12 +79,23 @@ pub fn sample_neighbors(
     Ok((nodes, edges))
 }
 
-/// Build a compact, multi-hop inbound sampled subgraph.
+/// Build a compact, multi-hop inbound sampled subgraph without replacement.
 pub fn sample_k_hops(
     graph: &Graph,
     seeds: &[u32],
     num_neighbors: &[u32],
     seed: u64,
+) -> Result<SampleOutput> {
+    sample_k_hops_with_options(graph, seeds, num_neighbors, seed, false)
+}
+
+/// Build a compact, multi-hop inbound sampled subgraph with configurable replacement.
+pub fn sample_k_hops_with_options(
+    graph: &Graph,
+    seeds: &[u32],
+    num_neighbors: &[u32],
+    seed: u64,
+    replace: bool,
 ) -> Result<SampleOutput> {
     if num_neighbors.is_empty() {
         return Err(RillError::InvalidArgument(
@@ -120,6 +132,12 @@ pub fn sample_k_hops(
         frontier_bound = hop_edge_bound.min(graph_nodes);
     }
     let mut edge_index = Vec::with_capacity(edge_capacity);
+    let has_edge_ids = graph.has_edge_attr();
+    let mut edge_ids = if has_edge_ids {
+        Vec::with_capacity(edge_capacity)
+    } else {
+        Vec::new()
+    };
     let mut next_frontier_seen = FrontierSeen::new(graph.num_nodes(), local_capacity);
 
     for (hop, &fanout) in num_neighbors.iter().enumerate() {
@@ -133,17 +151,20 @@ pub fn sample_k_hops(
 
         if !should_sample_in_parallel(graph, &frontier, fanout) {
             for (position, &target) in frontier.iter().enumerate() {
-                let neighbors = graph.neighbors_in(target);
+                let (neighbors, target_edge_ids) = graph.neighbors_in_with_edges(target);
                 let target_local = node_to_local
                     .get(target)
                     .expect("frontier nodes have local indices");
-                if neighbors.len() <= fanout as usize {
+                if !replace && neighbors.len() <= fanout as usize {
+                    let chosen_edges = target_edge_ids.map(Cow::Borrowed);
                     append_sources(
                         neighbors.iter().copied(),
+                        chosen_edges.as_deref(),
                         target_local,
                         &mut node_to_local,
                         &mut nodes,
                         &mut edge_index,
+                        &mut edge_ids,
                         &mut next_frontier,
                         &mut next_frontier_seen,
                     );
@@ -151,58 +172,65 @@ pub fn sample_k_hops(
                     let selected = choose(
                         neighbors,
                         fanout,
-                        false,
+                        replace,
                         node_seed(seed, hop as u64, (position as u64) << 32 | target as u64),
                     );
+                    let chosen_edges: Option<Vec<u32>> = target_edge_ids
+                        .map(|ids| selected.iter().map(|&(_, offset)| ids[offset]).collect());
                     append_sources(
                         selected.into_iter().map(|(node, _)| node),
+                        chosen_edges.as_deref(),
                         target_local,
                         &mut node_to_local,
                         &mut nodes,
                         &mut edge_index,
+                        &mut edge_ids,
                         &mut next_frontier,
                         &mut next_frontier_seen,
                     );
                 }
             }
         } else {
-            let sampled: Vec<(u32, Cow<'_, [u32]>)> = frontier
+            type SampledTarget<'a> = (u32, Cow<'a, [u32]>, Option<Cow<'a, [u32]>>);
+            let sampled: Vec<SampledTarget<'_>> = frontier
                 .par_iter()
                 .enumerate()
                 .map(|(position, &target)| {
-                    let neighbors = graph.neighbors_in(target);
-                    let selected = if neighbors.len() <= fanout as usize {
-                        Cow::Borrowed(neighbors)
-                    } else {
-                        Cow::Owned(
-                            choose(
-                                neighbors,
-                                fanout,
-                                false,
-                                node_seed(
-                                    seed,
-                                    hop as u64,
-                                    (position as u64) << 32 | target as u64,
-                                ),
-                            )
-                            .into_iter()
-                            .map(|(node, _)| node)
-                            .collect(),
+                    let (neighbors, target_edge_ids) = graph.neighbors_in_with_edges(target);
+                    if !replace && neighbors.len() <= fanout as usize {
+                        (
+                            target,
+                            Cow::Borrowed(neighbors),
+                            target_edge_ids.map(Cow::Borrowed),
                         )
-                    };
-                    (target, selected)
+                    } else {
+                        let selected = choose(
+                            neighbors,
+                            fanout,
+                            replace,
+                            node_seed(seed, hop as u64, (position as u64) << 32 | target as u64),
+                        );
+                        let chosen_edges = target_edge_ids.map(|ids| {
+                            Cow::Owned(selected.iter().map(|&(_, offset)| ids[offset]).collect())
+                        });
+                        let chosen_nodes =
+                            Cow::Owned(selected.into_iter().map(|(node, _)| node).collect());
+                        (target, chosen_nodes, chosen_edges)
+                    }
                 })
                 .collect();
 
-            for (target, sources) in sampled {
+            for (target, sources, chosen_edges) in sampled {
                 append_sources(
                     sources.iter().copied(),
+                    chosen_edges.as_deref(),
                     node_to_local
                         .get(target)
                         .expect("frontier nodes have local indices"),
                     &mut node_to_local,
                     &mut nodes,
                     &mut edge_index,
+                    &mut edge_ids,
                     &mut next_frontier,
                     &mut next_frontier_seen,
                 );
@@ -214,6 +242,7 @@ pub fn sample_k_hops(
     Ok(SampleOutput {
         nodes,
         edge_index,
+        edge_ids,
         batch_size,
     })
 }
@@ -230,16 +259,19 @@ fn should_sample_in_parallel(graph: &Graph, frontier: &[u32], fanout: u32) -> bo
     estimated_work >= PARALLEL_SAMPLE_WORK_MIN
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_sources(
     sources: impl IntoIterator<Item = u32>,
+    chosen_edges: Option<&[u32]>,
     target_local: u32,
     node_to_local: &mut LocalNodeIndex,
     nodes: &mut Vec<u32>,
     edge_index: &mut Vec<[u32; 2]>,
+    edge_ids: &mut Vec<u32>,
     next_frontier: &mut Vec<u32>,
     next_frontier_seen: &mut FrontierSeen,
 ) {
-    for source in sources {
+    for (idx, source) in sources.into_iter().enumerate() {
         let source_local = match node_to_local.get(source) {
             Some(local) => local,
             None => {
@@ -250,6 +282,9 @@ fn append_sources(
             }
         };
         edge_index.push([source_local, target_local]);
+        if let Some(ids) = chosen_edges {
+            edge_ids.push(ids[idx]);
+        }
         if next_frontier_seen.insert(source) {
             next_frontier.push(source);
         }
@@ -507,5 +542,16 @@ mod tests {
         let sample = sample_k_hops(&graph, &[0], &[1, 1, 1], 9).unwrap();
         assert_eq!(sample.nodes, vec![0, 1]);
         assert_eq!(sample.edge_index, vec![[1, 0], [0, 1], [1, 0]]);
+    }
+
+    #[test]
+    fn samples_with_replacement_and_tracks_edge_ids() {
+        let graph = Graph::from_coo_csc(4, &[0, 2, 1], &[1, 1, 3], Some(&[10, 20, 30])).unwrap();
+        let sample = sample_k_hops_with_options(&graph, &[1], &[5], 42, true).unwrap();
+        assert_eq!(sample.edge_index.len(), 5);
+        assert_eq!(sample.edge_ids.len(), 5);
+        for &eid in &sample.edge_ids {
+            assert!(eid == 10 || eid == 20);
+        }
     }
 }

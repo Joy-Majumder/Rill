@@ -26,6 +26,14 @@ class RillBatch(dict):
         except KeyError as error:
             raise AttributeError(name) from error
 
+    @property
+    def num_nodes(self):
+        return int(self["x"].size(0))
+
+    @property
+    def num_edges(self):
+        return int(self["edge_index"].size(1))
+
     def to(self, device, *args, **kwargs):
         """Return a new ``RillBatch`` with all tensor values moved to ``device``."""
         return RillBatch(
@@ -53,6 +61,7 @@ class RillLoader:
         shuffle=True,
         seed=42,
         input_nodes=None,
+        replace=False,
     ):
         self._native = _rill.RillLoader(
             data,
@@ -61,7 +70,11 @@ class RillLoader:
             shuffle,
             seed,
             input_nodes,
+            replace,
         )
+
+    def __len__(self):
+        return len(self._native)
 
     def __iter__(self):
         self._native.reset()

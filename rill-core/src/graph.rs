@@ -111,6 +111,15 @@ impl Graph {
     }
 
     #[inline]
+    pub fn neighbors_in_with_edges(&self, node: u32) -> (&[u32], Option<&[u32]>) {
+        let start = self.csc.indptr[node as usize] as usize;
+        let end = self.csc.indptr[node as usize + 1] as usize;
+        let neighbors = &self.csc.indices[start..end];
+        let edge_attr = self.csc.edge_attr.as_ref().map(|attr| &attr[start..end]);
+        (neighbors, edge_attr)
+    }
+
+    #[inline]
     pub fn edge_attr_out(&self, node: u32) -> Option<&[u32]> {
         let csr = self.csr();
         csr.edge_attr.as_ref().map(|attr| {
@@ -118,6 +127,11 @@ impl Graph {
             let end = csr.indptr[node as usize + 1] as usize;
             &attr[start..end]
         })
+    }
+
+    #[inline]
+    pub fn has_edge_attr(&self) -> bool {
+        self.csc.edge_attr.is_some()
     }
 
     #[inline]
