@@ -218,47 +218,116 @@ fn prefix_sum(degrees: &[u32]) -> Vec<u32> {
 pub mod features {
     use super::*;
 
+    #[derive(Clone)]
+    enum FeatureStorage {
+        Owned(Vec<f32>),
+        Shared {
+            _owner: Arc<dyn Send + Sync>,
+            ptr: *const f32,
+            len: usize,
+        },
+    }
+
+    // SAFETY: `Shared` holds an `Arc<dyn Send + Sync>` keeping the immutable backing buffer alive
+    // for the lifetime of `FeatureStorage`, and `FeatureMatrix` only exposes shared `&[f32]` reads.
+    unsafe impl Send for FeatureStorage {}
+    unsafe impl Sync for FeatureStorage {}
+
+    impl std::fmt::Debug for FeatureStorage {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Owned(vec) => f.debug_tuple("Owned").field(&vec.len()).finish(),
+                Self::Shared { len, .. } => f.debug_struct("Shared").field("len", len).finish(),
+            }
+        }
+    }
+
     #[derive(Debug, Clone)]
     pub struct FeatureMatrix {
-        data: Array2<f32>,
+        storage: FeatureStorage,
+        num_nodes: u32,
+        num_features: u32,
+    }
+
+    fn validate_feature_len(num_nodes: u32, num_features: u32, len: usize) -> Result<usize> {
+        let expected = (num_nodes as usize)
+            .checked_mul(num_features as usize)
+            .ok_or_else(|| {
+                RillError::InvalidArgument("feature matrix dimensions overflow".into())
+            })?;
+        if len != expected {
+            return Err(RillError::InvalidArgument(format!(
+                "expected {expected} feature values for shape ({num_nodes}, {num_features}), received {len}"
+            )));
+        }
+        Ok(expected)
     }
 
     impl FeatureMatrix {
         pub fn from_dense(data: Vec<f32>, num_nodes: u32, num_features: u32) -> Result<Self> {
-            let shape = (num_nodes as usize, num_features as usize);
-            let expected = shape.0.checked_mul(shape.1).ok_or_else(|| {
-                RillError::InvalidArgument("feature matrix dimensions overflow".into())
-            })?;
-            if data.len() != expected {
-                return Err(RillError::InvalidArgument(format!(
-                    "expected {expected} feature values for shape ({}, {}), received {}",
-                    shape.0,
-                    shape.1,
-                    data.len()
-                )));
+            validate_feature_len(num_nodes, num_features, data.len())?;
+            Ok(Self {
+                storage: FeatureStorage::Owned(data),
+                num_nodes,
+                num_features,
+            })
+        }
+
+        /// Borrow a contiguous row-major `f32` buffer owned by an external runtime (e.g., PyTorch/NumPy).
+        ///
+        /// # Safety
+        /// `ptr` must be non-null (when `len > 0`), properly aligned for `f32`, and point to `len`
+        /// immutable, initialized `f32` elements that remain valid and unmutated as long as `owner` is alive.
+        pub unsafe fn from_borrowed(
+            owner: Arc<dyn Send + Sync>,
+            ptr: *const f32,
+            len: usize,
+            num_nodes: u32,
+            num_features: u32,
+        ) -> Result<Self> {
+            validate_feature_len(num_nodes, num_features, len)?;
+            if len > 0 && ptr.is_null() {
+                return Err(RillError::InvalidArgument(
+                    "borrowed feature pointer cannot be null".into(),
+                ));
             }
-            let data = Array2::from_shape_vec(shape, data)
-                .map_err(|error| RillError::InvalidArgument(error.to_string()))?;
-            Ok(Self { data })
+            Ok(Self {
+                storage: FeatureStorage::Shared {
+                    _owner: owner,
+                    ptr,
+                    len,
+                },
+                num_nodes,
+                num_features,
+            })
+        }
+
+        #[inline]
+        fn as_slice(&self) -> &[f32] {
+            match &self.storage {
+                FeatureStorage::Owned(data) => data.as_slice(),
+                FeatureStorage::Shared { ptr, len, .. } => {
+                    if *len == 0 {
+                        &[]
+                    } else {
+                        // SAFETY: Validated non-null, `len` elements kept alive by `_owner`.
+                        unsafe { std::slice::from_raw_parts(*ptr, *len) }
+                    }
+                }
+            }
         }
 
         pub fn gather(&self, indices: &[u32]) -> Result<Array2<f32>> {
-            if let Some(&node) = indices
-                .iter()
-                .find(|&&node| node as usize >= self.data.nrows())
-            {
+            if let Some(&node) = indices.iter().find(|&&node| node >= self.num_nodes) {
                 return Err(RillError::InvalidArgument(format!(
                     "feature row index {node} is out of range"
                 )));
             }
-            let num_features = self.data.ncols();
+            let num_features = self.num_features as usize;
             let value_count = indices.len().checked_mul(num_features).ok_or_else(|| {
                 RillError::InvalidArgument("gathered feature matrix dimensions overflow".into())
             })?;
-            let source = self
-                .data
-                .as_slice()
-                .expect("feature matrix is stored contiguously");
+            let source = self.as_slice();
             let gathered = if num_features == 0 || indices.is_empty() {
                 Vec::new()
             } else if value_count >= PARALLEL_GATHER_MIN_VALUES {
@@ -285,12 +354,12 @@ pub mod features {
 
         #[inline]
         pub fn num_nodes(&self) -> u32 {
-            self.data.nrows() as u32
+            self.num_nodes
         }
 
         #[inline]
         pub fn num_features(&self) -> u32 {
-            self.data.ncols() as u32
+            self.num_features
         }
     }
 }

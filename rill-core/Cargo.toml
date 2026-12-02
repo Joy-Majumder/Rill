@@ -1,6 +1,6 @@
 [package]
 name = "rill-core"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Rust core for Rill: graph storage, sampling, and zero-copy tensor export"
@@ -13,3 +13,7 @@ rayon = { workspace = true }
 ndarray = { workspace = true }
 rand = { workspace = true }
 thiserror = { workspace = true }
+
+[[bench]]
+name = "sampling"
+harness = false

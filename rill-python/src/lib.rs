@@ -14,6 +14,7 @@ use rand::SeedableRng;
 use rayon::prelude::*;
 use rill_core::graph::features::FeatureMatrix;
 use rill_core::{graph::Graph, sampler, tensor};
+use std::sync::Arc;
 
 struct Labels {
     values: Vec<i64>,
@@ -119,13 +120,11 @@ impl RillLoader {
                         "edge_attr must contain at least one feature",
                     ));
                 }
-                let values = array_f32(py, &value)?;
                 let edge_count = u32::try_from(num_edges)
                     .map_err(|_| PyValueError::new_err("edge_attr has too many rows"))?;
                 let col_count = u32::try_from(width)
                     .map_err(|_| PyValueError::new_err("edge_attr has too many columns"))?;
-                let matrix = FeatureMatrix::from_dense(values, edge_count, col_count)
-                    .map_err(|error| PyValueError::new_err(error.to_string()))?;
+                let matrix = borrowed_feature_matrix(py, &value, edge_count, col_count)?;
                 Ok(EdgeFeatures {
                     matrix,
                     is_vector: shape.len() == 1,
@@ -149,14 +148,9 @@ impl RillLoader {
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
         drop(edge_values);
 
-        let feature_values = array_f32(py, &features_obj)?;
-        let features = FeatureMatrix::from_dense(
-            feature_values,
-            num_nodes,
-            u32::try_from(feature_shape[1])
-                .map_err(|_| PyValueError::new_err("x has too many columns"))?,
-        )
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let num_feature_cols = u32::try_from(feature_shape[1])
+            .map_err(|_| PyValueError::new_err("x has too many columns"))?;
+        let features = borrowed_feature_matrix(py, &features_obj, num_nodes, num_feature_cols)?;
 
         let labels = optional_value(data, "y")?
             .map(|value| {
@@ -489,17 +483,40 @@ fn array_input_nodes(
         .collect()
 }
 
-fn array_f32(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
+struct PyArrayOwner(Option<Py<PyArrayDyn<f32>>>);
+
+impl Drop for PyArrayOwner {
+    fn drop(&mut self) {
+        if let Some(array) = self.0.take() {
+            Python::with_gil(|_| drop(array));
+        }
+    }
+}
+
+fn borrowed_feature_matrix(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    num_rows: u32,
+    num_cols: u32,
+) -> PyResult<FeatureMatrix> {
     let array = numpy_array(py, value)?;
     let array = numpy_array_as(py, &array, "float32")?;
     let array = array
         .downcast::<PyArrayDyn<f32>>()
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let readonly = array.readonly();
-    let values = readonly
+    let slice = readonly
         .as_slice()
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    Ok(values.to_vec())
+    let ptr = slice.as_ptr();
+    let len = slice.len();
+    drop(readonly);
+
+    let owner: Arc<dyn Send + Sync> = Arc::new(PyArrayOwner(Some(array.clone().unbind())));
+    // SAFETY: `ptr` and `len` come from a contiguous C-order `PyArrayDyn<f32>` whose
+    // reference is kept alive by `owner` for the lifetime of `FeatureMatrix`.
+    unsafe { FeatureMatrix::from_borrowed(owner, ptr, len, num_rows, num_cols) }
+        .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 fn numpy_array_as<'py>(

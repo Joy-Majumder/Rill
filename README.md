@@ -28,9 +28,9 @@ Rill accelerates mini-batch GNN data loading by moving graph storage, multi-hop 
 
 On `ogbn-products` (2.4M nodes, 124M edges) and `ogbn-arxiv` (169K nodes, 1.17M edges) with a 2-layer GraphSAGE model, Rill delivers:
 
-- **7.0–12.1× faster** batch loading than PyG `NeighborLoader`
-- **2.9–4.2× faster** end-to-end training epochs (loader + transfer + model)
-- **2.88 GB (32%) lower** peak host memory on `ogbn-products`
+- **8.2–12.1× faster** batch loading than PyG `NeighborLoader` (at 4 threads)
+- **3.3–4.6× faster** end-to-end training epochs on `ogbn-products` (loader + transfer + model)
+- **3.80 GB (42%) lower** peak host memory on `ogbn-products`
 - **1.000–1.003× equivalent** subgraph sizes and identical tensor layouts (`float32` / `int64`, contiguous)
 
 > [!NOTE]
@@ -114,16 +114,16 @@ Both loaders sample the same workload and emit identical tensor formats (medians
 | Loader | Median nodes / batch | Median edges / batch | `x` dtype / contiguous | `edge_index` dtype / contiguous |
 | --- | ---: | ---: | --- | --- |
 | **Rill** | 24,659 | 27,591 | `float32` / `True` | `int64` / `True` |
-| **PyG (`pyg_lib`)** | 24,673 | 27,582 | `float32` / `True` | `int64` / `True` |
-| **Ratio (Rill / PyG)** | **0.999×** | **1.000×** | **Match** | **Match** |
+| **PyG (`pyg_lib`)** | 24,659 | 27,574 | `float32` / `True` | `int64` / `True` |
+| **Ratio (Rill / PyG)** | **1.000×** | **1.001×** | **Match** | **Match** |
 
 ### 2. `ogbn-products` (2,449,029 nodes, 123,718,280 edges)
 
 | Threads | Rill loader | PyG loader | Loader speedup | Rill E2E | PyG E2E | E2E speedup |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 702 ms | 4,900 ms | **6.98×** | 1,393 ms | 5,827 ms | **4.18×** |
-| 4 | 434 ms | 3,553 ms | **8.18×** | 1,125 ms | 3,822 ms | **3.40×** |
-| 8\* | 432 ms | 4,823 ms | 11.17× | 1,149 ms | 5,180 ms | 4.51× |
+| 1 | 566 ms | 4,925 ms | **8.71×** | 1,262 ms | 5,822 ms | **4.61×** |
+| 4 | 418 ms | 3,452 ms | **8.25×** | 1,121 ms | 3,744 ms | **3.34×** |
+| 8\* | 448 ms | 4,867 ms | 10.87× | 1,152 ms | 5,250 ms | 4.56× |
 
 ### 3. `ogbn-arxiv` (169,343 nodes, 1,166,243 edges)
 
@@ -143,12 +143,12 @@ Equivalence: `3,472` vs `3,466` nodes/batch (`1.002×`), `3,819` vs `3,806` edge
 
 | Metric | Threads | Rill | PyG | Delta |
 | --- | ---: | ---: | ---: | ---: |
-| **Peak RSS** (baseline 7,461 MB) | 1 | 7,945 MB | 10,788 MB | **-2.84 GB (-26%)** |
-| **Peak RSS** (baseline 3,768 MB) | 4 | 6,222 MB | 9,103 MB | **-2.88 GB (-32%)** |
-| **Loader construction** (one-time) | 1 | 12.68 s | 10.65 s | +2.03 s |
-| **Loader construction** (one-time) | 4 | 10.87 s | 6.42 s | +4.45 s |
+| **Peak RSS** (baseline 7,466 MB) | 1 | 7,466 MB | 10,793 MB | **-3.33 GB (-31%)** |
+| **Peak RSS** (baseline 3,766 MB) | 4 | 5,291 MB | 9,087 MB | **-3.80 GB (-42%)** |
+| **Loader construction** (one-time) | 1 | 12.07 s | 10.52 s | +1.54 s |
+| **Loader construction** (one-time) | 4 | 10.25 s | 6.33 s | +3.93 s |
 
-Rill eagerly builds its CSC index and copies node features into Rust-managed memory, whereas PyG defers part of its setup to the first iteration. At 4 threads, Rill's extra `~4.45 s` construction cost is recovered in **~1.5 epochs**.
+Rill eagerly builds its CSC index in parallel and borrows contiguous `float32` node/edge feature buffers without copying, whereas PyG defers part of its setup to the first iteration. At 4 threads, Rill's extra `~3.93 s` construction cost is recovered in **~1.3 epochs**.
 
 <details>
 <summary><strong>Test environment</strong></summary>
@@ -169,6 +169,7 @@ Rill eagerly builds its CSC index and copies node features into Rust-managed mem
 | Area | Status |
 | --- | --- |
 | Homogeneous in-memory graphs (`x`, `edge_index`, optional `edge_attr`, `y`) | Supported |
+| Zero-copy feature buffer borrowing (`float32` `x` & `edge_attr`) | Supported |
 | Multi-hop inbound sampling (`num_neighbors`, `-1` all-neighbors, `replace=True`) | Supported |
 | Drop-in `RillBatch` (`batch.x`, `batch["x"]`, `batch.to(device)`) & `len(loader)` | Supported |
 | Heterogeneous graphs (`HeteroData`) & link prediction (`LinkNeighborLoader`) | Planned (Phase 2) |
@@ -209,7 +210,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, Rust/Python test
 
 ## Roadmap
 
-- Zero-copy feature buffer borrowing (eliminate host feature copy on construction)
 - Heterogeneous graph (`HeteroData`) and edge-centric (`LinkNeighborLoader`) sampling
 - Out-of-core / memory-mapped graph storage for `ogbn-papers100M`
 - 16+ core scaling and `Reddit` benchmarks

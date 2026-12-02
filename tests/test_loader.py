@@ -251,3 +251,31 @@ def test_loader_gathers_edge_attr_1d_and_2d():
         )
     )
     assert batch_2d.edge_attr.shape == (3, 2)
+
+
+def test_dlpack_batch_survives_loader_deletion():
+    import gc
+
+    data = graph_data()
+    data["edge_attr"] = torch.tensor([1.0, 2.0, 3.0])
+    loader = RillLoader(
+        data,
+        num_neighbors=[2],
+        batch_size=2,
+        shuffle=False,
+        input_nodes=[1, 3],
+    )
+    batch = next(iter(loader))
+    expected_x = batch.x.clone()
+    expected_edge_index = batch.edge_index.clone()
+    expected_edge_attr = batch.edge_attr.clone()
+    expected_y = batch.y.clone()
+
+    del loader
+    del data
+    gc.collect()
+
+    assert torch.equal(batch.x, expected_x)
+    assert torch.equal(batch.edge_index, expected_edge_index)
+    assert torch.equal(batch.edge_attr, expected_edge_attr)
+    assert torch.equal(batch.y, expected_y)
