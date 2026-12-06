@@ -6,6 +6,7 @@ use rayon::prelude::*;
 use std::sync::Arc;
 
 const PARALLEL_GATHER_MIN_VALUES: usize = 65_536;
+const GATHER_ROWS_PER_CHUNK: usize = 32;
 
 /// CSR (Compressed Sparse Row) storage for outgoing edges.
 #[derive(Debug, Clone)]
@@ -332,13 +333,22 @@ pub mod features {
                 Vec::new()
             } else if value_count >= PARALLEL_GATHER_MIN_VALUES {
                 let mut gathered = vec![0.0; value_count];
-                gathered
-                    .par_chunks_mut(num_features)
-                    .zip(indices.par_iter())
-                    .for_each(|(destination, &node)| {
-                        let start = node as usize * num_features;
-                        destination.copy_from_slice(&source[start..start + num_features]);
-                    });
+                let chunk_values = num_features.saturating_mul(GATHER_ROWS_PER_CHUNK);
+                gathered.par_chunks_mut(chunk_values).enumerate().for_each(
+                    |(chunk_index, destination)| {
+                        let first_row = chunk_index * GATHER_ROWS_PER_CHUNK;
+                        let row_count = destination.len() / num_features;
+                        for (output_row, &node) in
+                            indices[first_row..first_row + row_count].iter().enumerate()
+                        {
+                            let source_start = node as usize * num_features;
+                            let output_start = output_row * num_features;
+                            destination[output_start..output_start + num_features].copy_from_slice(
+                                &source[source_start..source_start + num_features],
+                            );
+                        }
+                    },
+                );
                 gathered
             } else {
                 let mut gathered = Vec::with_capacity(value_count);
@@ -396,11 +406,12 @@ mod tests {
     fn parallel_gather_preserves_requested_row_order() {
         let data = (0..1024 * 128).map(|value| value as f32).collect();
         let features = FeatureMatrix::from_dense(data, 1024, 128).unwrap();
-        let gathered = features.gather(&[700, 0]).unwrap();
-        assert_eq!(gathered.shape(), &[2, 128]);
-        assert_eq!(gathered[[0, 0]], (700 * 128) as f32);
-        assert_eq!(gathered[[0, 127]], (701 * 128 - 1) as f32);
-        assert_eq!(gathered[[1, 0]], 0.0);
+        let indices: Vec<u32> = (0..513).rev().collect();
+        let gathered = features.gather(&indices).unwrap();
+        assert_eq!(gathered.shape(), &[513, 128]);
+        assert_eq!(gathered[[0, 0]], (512 * 128) as f32);
+        assert_eq!(gathered[[0, 127]], (513 * 128 - 1) as f32);
+        assert_eq!(gathered[[512, 0]], 0.0);
     }
 
     #[test]

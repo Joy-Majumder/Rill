@@ -37,6 +37,11 @@ fn bench(name: &str, iters: u32, mut f: impl FnMut()) {
 }
 
 fn main() {
+    println!(
+        "rayon_threads={}, available_parallelism={:?}",
+        rayon::current_num_threads(),
+        std::thread::available_parallelism()
+    );
     let (graph, features) = synthetic_graph(50_000, 20, 64);
     let seeds: Vec<u32> = (0..256).collect();
     let fanouts = [10, 10];

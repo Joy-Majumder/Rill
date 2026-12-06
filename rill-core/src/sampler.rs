@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 const PARALLEL_FRONTIER_MIN: usize = 512;
 const PARALLEL_SAMPLE_WORK_MIN: usize = 8_192;
+const PARALLEL_TARGET_MIN_CHUNK: usize = 32;
 const MAX_SCRATCH_CAPACITY: usize = 65_536;
 const DENSE_NODE_LOOKUP_MAX: usize = 65_536;
 const UNMAPPED_NODE: u32 = u32::MAX;
@@ -122,34 +123,22 @@ pub fn sample_k_hops_with_options(
     }
     let batch_size = nodes.len();
     let graph_nodes = graph.num_nodes() as usize;
-    let mut frontier_bound = seeds.len();
-    let mut edge_capacity = 0usize;
-    for &fanout in num_neighbors {
-        let hop_edge_bound = frontier_bound.saturating_mul((fanout as usize).min(graph_nodes));
-        edge_capacity = edge_capacity
-            .saturating_add(hop_edge_bound)
-            .min(MAX_SCRATCH_CAPACITY);
-        frontier_bound = hop_edge_bound.min(graph_nodes);
-    }
-    let mut edge_index = Vec::with_capacity(edge_capacity);
+    let mut edge_index = Vec::new();
     let has_edge_ids = graph.has_edge_attr();
-    let mut edge_ids = if has_edge_ids {
-        Vec::with_capacity(edge_capacity)
-    } else {
-        Vec::new()
-    };
+    let mut edge_ids = Vec::new();
     let mut next_frontier_seen = FrontierSeen::new(graph.num_nodes(), local_capacity);
 
     for (hop, &fanout) in num_neighbors.iter().enumerate() {
-        let next_capacity = frontier
-            .len()
-            .saturating_mul(fanout as usize)
-            .min(graph.num_nodes() as usize)
-            .min(MAX_SCRATCH_CAPACITY);
+        let hop_edge_count = sampled_edge_count(graph, &frontier, fanout, replace);
+        edge_index.reserve(hop_edge_count);
+        if has_edge_ids {
+            edge_ids.reserve(hop_edge_count);
+        }
+        let next_capacity = hop_edge_count.min(graph_nodes).min(MAX_SCRATCH_CAPACITY);
         let mut next_frontier = Vec::with_capacity(next_capacity);
         next_frontier_seen.begin_hop();
 
-        if !should_sample_in_parallel(graph, &frontier, fanout) {
+        if !should_sample_in_parallel(frontier.len(), hop_edge_count) {
             for (position, &target) in frontier.iter().enumerate() {
                 let (neighbors, target_edge_ids) = graph.neighbors_in_with_edges(target);
                 let target_local = node_to_local
@@ -195,6 +184,7 @@ pub fn sample_k_hops_with_options(
             let sampled: Vec<SampledTarget<'_>> = frontier
                 .par_iter()
                 .enumerate()
+                .with_min_len(PARALLEL_TARGET_MIN_CHUNK)
                 .map(|(position, &target)| {
                     let (neighbors, target_edge_ids) = graph.neighbors_in_with_edges(target);
                     if !replace && neighbors.len() <= fanout as usize {
@@ -247,16 +237,20 @@ pub fn sample_k_hops_with_options(
     })
 }
 
-fn should_sample_in_parallel(graph: &Graph, frontier: &[u32], fanout: u32) -> bool {
-    if frontier.len() < PARALLEL_FRONTIER_MIN {
-        return false;
-    }
+fn should_sample_in_parallel(frontier_len: usize, estimated_work: usize) -> bool {
+    frontier_len >= PARALLEL_FRONTIER_MIN && estimated_work >= PARALLEL_SAMPLE_WORK_MIN
+}
 
-    let fanout = fanout as usize;
-    let estimated_work = frontier.iter().fold(0usize, |work, &target| {
-        work.saturating_add(graph.neighbors_in(target).len().min(fanout))
-    });
-    estimated_work >= PARALLEL_SAMPLE_WORK_MIN
+fn sampled_edge_count(graph: &Graph, frontier: &[u32], fanout: u32, replace: bool) -> usize {
+    frontier.iter().fold(0usize, |count, &target| {
+        let degree = graph.neighbors_in(target).len();
+        let sampled = if replace && degree > 0 {
+            fanout as usize
+        } else {
+            degree.min(fanout as usize)
+        };
+        count.saturating_add(sampled)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -511,10 +505,10 @@ mod tests {
             None,
         )
         .unwrap();
+        let low_degree_work = sampled_edge_count(&low_degree_graph, &low_degree_nodes, 10, false);
         assert!(!should_sample_in_parallel(
-            &low_degree_graph,
-            &low_degree_nodes,
-            10
+            low_degree_nodes.len(),
+            low_degree_work
         ));
 
         let target_count = (PARALLEL_FRONTIER_MIN * 2) as u32;
@@ -524,7 +518,44 @@ mod tests {
         let high_work_graph =
             Graph::from_coo(target_count + edge_count, &sources, &targets, None).unwrap();
         let frontier: Vec<u32> = (0..target_count).collect();
-        assert!(should_sample_in_parallel(&high_work_graph, &frontier, 10));
+        let high_work = sampled_edge_count(&high_work_graph, &frontier, 10, false);
+        assert!(should_sample_in_parallel(frontier.len(), high_work));
+    }
+
+    #[test]
+    fn parallel_sampling_is_deterministic_and_keeps_edge_ids_aligned() {
+        let target_count = 1_024u32;
+        let degree = 16u32;
+        let mut sources = Vec::with_capacity((target_count * degree) as usize);
+        let mut targets = Vec::with_capacity((target_count * degree) as usize);
+        let mut edge_ids = Vec::with_capacity((target_count * degree) as usize);
+        for target in 0..target_count {
+            for offset in 0..degree {
+                sources.push(target_count + target * degree + offset);
+                targets.push(target);
+                edge_ids.push(target * degree + offset);
+            }
+        }
+        let graph = Graph::from_coo_csc(
+            target_count + target_count * degree,
+            &sources,
+            &targets,
+            Some(&edge_ids),
+        )
+        .unwrap();
+        let frontier: Vec<u32> = (0..target_count).collect();
+        let first = sample_k_hops_with_options(&graph, &frontier, &[8], 42, false).unwrap();
+        let second = sample_k_hops_with_options(&graph, &frontier, &[8], 42, false).unwrap();
+
+        assert_eq!(first, second);
+        assert_eq!(first.edge_index.len(), (target_count * 8) as usize);
+        assert_eq!(first.edge_ids.len(), first.edge_index.len());
+        for (edge, &edge_id) in first.edge_index.iter().zip(&first.edge_ids) {
+            let source = first.nodes[edge[0] as usize];
+            let target = first.nodes[edge[1] as usize];
+            assert_eq!(edge_id / degree, target);
+            assert_eq!(source, target_count + edge_id);
+        }
     }
 
     #[test]

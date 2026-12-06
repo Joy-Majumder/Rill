@@ -24,17 +24,18 @@
 
 </div>
 
-Rill accelerates mini-batch GNN data loading by moving graph storage, multi-hop neighbor sampling, feature gathering, and batch assembly into a native Rust core. The Python GIL is released during all native work, and batches are handed to PyTorch via zero-copy DLPack tensors.
+Rill accelerates mini-batch graph neural network (GNN) data loading by moving graph storage, multi-hop neighbor sampling, feature gathering, and batch assembly into a native Rust core. The Python Global Interpreter Lock (GIL) is released during native execution, and batches are transferred to PyTorch using zero-copy DLPack tensors.
 
-On `ogbn-products` (2.4M nodes, 124M edges) and `ogbn-arxiv` (169K nodes, 1.17M edges) with a 2-layer GraphSAGE model, Rill delivers:
+In the benchmark runs documented below, Rill was evaluated on `ogbn-products` (2.4M nodes, 124M edges) and `ogbn-arxiv` (169K nodes, 1.17M edges) with a two-layer GraphSAGE model. On the four-vCPU Kaggle host, the `ogbn-products` results include:
 
-- **8.2–12.1× faster** batch loading than PyG `NeighborLoader` (at 4 threads)
-- **3.3–4.6× faster** end-to-end training epochs on `ogbn-products` (loader + transfer + model)
-- **3.80 GB (42%) lower** peak host memory on `ogbn-products`
-- **1.000–1.003× equivalent** subgraph sizes and identical tensor layouts (`float32` / `int64`, contiguous)
+- **8.47× faster** batch loading and **3.64× faster** end-to-end training at four threads.
+- **3.80 GB (40%) lower** peak host memory at four threads.
+- Comparable sampled subgraph sizes and matching tensor dtypes and contiguity.
+
+These are measurements from the documented environment, not performance guarantees for other hardware or workloads.
 
 > [!NOTE]
-> Rill is not a full replacement for PyTorch Geometric. You still use PyG or PyTorch for your GNN layers (`SAGEConv`, `GCNConv`, etc.); Rill replaces `NeighborLoader` for in-memory homogeneous node-level graphs.
+> Rill complements rather than replaces PyTorch Geometric (PyG). Use PyG or PyTorch for GNN layers such as `SAGEConv` and `GCNConv`; Rill provides neighbor sampling and batch construction for in-memory, homogeneous, node-level graphs.
 
 ---
 
@@ -50,18 +51,41 @@ To build from source (requires a stable Rust toolchain):
 python -m pip install .
 ```
 
-**Requirements:** Python 3.8+, PyTorch 2.0+, NumPy 1.22+.
+**Requirements:** Python 3.8 or later, PyTorch 2.0 or later, and NumPy 1.22 or later.
 
 ---
 
 ## Quick Start
 
-`RillLoader` accepts any mapping or object (such as a PyG `Data` object) with `edge_index`, `x`, and optional `edge_attr` and `y`:
+`RillLoader` accepts a mapping or an object, such as a PyG `Data` instance, with `edge_index` and `x`, and optional `edge_attr` and `y`.
+
+The example below uses PyTorch Geometric for the Cora dataset and GraphSAGE layers. Install it with `python -m pip install torch-geometric`.
 
 ```python
+import torch
 import torch.nn.functional as F
+from torch_geometric.datasets import Planetoid
+from torch_geometric.nn import SAGEConv
 from rill import RillLoader
 
+dataset = Planetoid(root="/tmp/Cora", name="Cora")
+data = dataset[0]
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+class GraphSAGE(torch.nn.Module):
+    def __init__(self, input_channels, hidden_channels, num_classes):
+        super().__init__()
+        self.conv1 = SAGEConv(input_channels, hidden_channels)
+        self.conv2 = SAGEConv(hidden_channels, num_classes)
+
+    def forward(self, x, edge_index):
+        x = self.conv1(x, edge_index).relu()
+        return self.conv2(x, edge_index)
+
+
+model = GraphSAGE(data.num_features, 64, dataset.num_classes).to(device)
+optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
 loader = RillLoader(
     data,
     num_neighbors=[10, 10],
@@ -71,63 +95,74 @@ loader = RillLoader(
     seed=42,
 )
 
+model.train()
 for batch in loader:
     batch = batch.to(device)
-    out = model(batch.x, batch.edge_index)
-    loss = F.cross_entropy(out[: batch.batch_size], batch.y.view(-1))
+    optimizer.zero_grad()
+    logits = model(batch.x, batch.edge_index)
+    loss = F.cross_entropy(logits[: batch.batch_size], batch.y.view(-1))
     loss.backward()
+    optimizer.step()
 ```
 
 ### API Reference
 
 `RillLoader(data, num_neighbors, batch_size=1024, shuffle=True, seed=42, input_nodes=None, replace=False)`
 
-- Supports `len(loader)` (e.g., for `tqdm` progress bars) and deterministic per-epoch shuffling.
-- `num_neighbors` accepts positive integers or `-1` (sample all inbound neighbors at that hop).
+- `len(loader)` returns the number of batches and can be used with progress bars such as `tqdm`.
+- Shuffling is deterministic across epochs for a fixed seed.
+- `num_neighbors` accepts non-negative fanouts or `-1` to sample all inbound neighbors at a hop.
 - `input_nodes` accepts node IDs or a boolean mask.
-- `replace=True` enables sampling with replacement.
+- Set `replace=True` to sample neighbors with replacement.
 
-Each iteration yields a `RillBatch` supporting both attribute access (`batch.x`, `batch.to(device)`, `batch.num_nodes`, `batch.num_edges`) and dictionary access (`batch["x"]`):
+Each iteration yields a `RillBatch`. Fields are available through either attribute access (for example, `batch.x`) or dictionary access (for example, `batch["x"]`). The batch also provides `.to(device)`, `.num_nodes`, and `.num_edges`.
 
-| Field | Shape / Type | Description |
+| Field | Shape / dtype | Description |
 | --- | --- | --- |
-| `x` | `(num_sampled_nodes, num_features)` `float32` | Node features for the sampled subgraph. |
-| `edge_index` | `(2, num_sampled_edges)` `int64` | Local `[source, target]` inbound edges (`source -> target`). |
-| `edge_attr` | `(num_sampled_edges, ...)` `float32` *(optional)* | Edge features for the sampled edges. |
-| `n_id` | `(num_sampled_nodes,)` `int64` | Original graph node IDs. |
-| `batch_size` | `int` | Number of unique seed nodes at the start of the batch. |
-| `num_nodes` | `int` | Total number of sampled nodes in the batch. |
-| `num_edges` | `int` | Total number of sampled edges in the batch. |
-| `y` | `(batch_size, ...)` `int64` *(optional)* | Labels for the seed nodes only. |
+| `x` | `(num_sampled_nodes, num_features)`, `float32` | Features for sampled nodes. |
+| `edge_index` | `(2, num_sampled_edges)`, `int64` | Sampled inbound edges as local `[source, target]` indices. |
+| `edge_attr` | `(num_sampled_edges, ...)`, `float32` *(optional)* | Features for sampled edges. |
+| `n_id` | `(num_sampled_nodes,)`, `int64` | Node IDs in the original graph. |
+| `batch_size` | `int` | Number of unique seed nodes in the batch. |
+| `num_nodes` | `int` | Number of sampled nodes in the batch. |
+| `num_edges` | `int` | Number of sampled edges in the batch. |
+| `y` | `(batch_size, ...)`, `int64` *(optional)* | Labels for seed nodes. |
 
 ---
 
 ## Benchmarks
 
-All timings are medians over 10 timed repeats after 3 warmup epochs (`20,000` training seeds, fanout `[10, 10]`, batch size `256`).
-Reproduce with [`examples/benchmark_full.py`](./examples/benchmark_full.py).
+Unless noted otherwise, timings are medians over 10 measured repeats after 3 warmup epochs, using 20,000 training seeds, fanouts `[10, 10]`, and a batch size of 256. Reproduce these measurements with [`examples/benchmark_full.py`](./examples/benchmark_full.py).
+
+Sampling uses Rayon when a hop has at least 512 frontier nodes and an estimated
+8,192 or more sampled edges. Parallel sampling uses chunks of at least 32
+targets. Feature gathering switches to Rayon at 65,536 values and processes
+rows in 32-row chunks. These are internal heuristics, not API guarantees, and
+may behave differently across hardware and workloads.
 
 ### 1. Controlled Equivalence
 
-Both loaders sample the same workload and emit identical tensor formats (medians across all 79 batches on `ogbn-products`):
+Both loaders were run with the same input seeds and workload settings. The following table reports median batch sizes across 79 batches on `ogbn-products`, along with tensor layout:
 
-| Loader | Median nodes / batch | Median edges / batch | `x` dtype / contiguous | `edge_index` dtype / contiguous |
+| Loader | Median nodes per batch | Median edges per batch | `x` dtype / contiguous | `edge_index` dtype / contiguous |
 | --- | ---: | ---: | --- | --- |
 | **Rill** | 24,659 | 27,591 | `float32` / `True` | `int64` / `True` |
-| **PyG (`pyg_lib`)** | 24,659 | 27,574 | `float32` / `True` | `int64` / `True` |
-| **Ratio (Rill / PyG)** | **1.000×** | **1.001×** | **Match** | **Match** |
+| **PyG (`pyg_lib`)** | 24,690 | 27,567 | `float32` / `True` | `int64` / `True` |
+| **Ratio (Rill / PyG)** | **0.999×** | **1.001×** | **Match** | **Match** |
 
 ### 2. `ogbn-products` (2,449,029 nodes, 123,718,280 edges)
 
-| Threads | Rill loader | PyG loader | Loader speedup | Rill E2E | PyG E2E | E2E speedup |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 566 ms | 4,925 ms | **8.71×** | 1,262 ms | 5,822 ms | **4.61×** |
-| 4 | 418 ms | 3,452 ms | **8.25×** | 1,121 ms | 3,744 ms | **3.34×** |
-| 8\* | 448 ms | 4,867 ms | 10.87× | 1,152 ms | 5,250 ms | 4.56× |
+| Rill threads | PyG workers | Rill loader | PyG loader | Loader speedup (PyG/Rill) | Rill E2E | PyG E2E | E2E speedup (PyG/Rill) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 577 ms | 5,225 ms | **9.05×** | 1,282 ms | 6,180 ms | **4.82×** |
+| 4 | 4 | 463 ms | 3,924 ms | **8.47×** | 1,143 ms | 4,157 ms | **3.64×** |
+| 8* | 8 | 442 ms | 5,230 ms | 11.84× | 1,165 ms | 5,671 ms | 4.87× |
+| 16* | 16 | 537 ms | 9,524 ms | 17.73× | 1,193 ms | 9,895 ms | 8.29× |
+| 32* | 32 | 579 ms | 23,098 ms | 39.91× | 1,307 ms | 23,777 ms | 18.19× |
 
 ### 3. `ogbn-arxiv` (169,343 nodes, 1,166,243 edges)
 
-Equivalence: `3,472` vs `3,466` nodes/batch (`1.002×`), `3,819` vs `3,806` edges/batch (`1.003×`), identical `float32` / `int64` contiguous tensors.
+The median subgraph sizes were 3,472 vs. 3,466 nodes per batch (1.002×) and 3,819 vs. 3,806 edges per batch (1.003×). Both loaders produced contiguous `float32` features and contiguous `int64` edge indices.
 
 | Threads | Rill loader | PyG loader | Loader speedup | Rill E2E | PyG E2E | E2E speedup |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -135,20 +170,20 @@ Equivalence: `3,472` vs `3,466` nodes/batch (`1.002×`), `3,819` vs `3,806` edge
 | 4 | 67.8 ms | 818.6 ms | **12.07×** | 326.9 ms | 1,135.5 ms | **3.47×** |
 | 8\* | 81.2 ms | 1,521.7 ms | 18.74× | 329.4 ms | 1,833.3 ms | 5.56× |
 
-*\*Oversubscribed: 8 workers on a 4-core CPU; included to illustrate contention behavior rather than as a scaling point.*
+*\*The Kaggle host had 4 vCPUs. PyTorch warned that using more than 4 DataLoader workers could reduce performance or cause instability. The 8-, 16-, and 32-thread rows are therefore oversubscribed; they do not measure scaling on hosts with 8, 16, or 32 CPU cores. PyG worker counts match the Rill thread counts, so the PyG results at these settings are also affected by oversubscription.*
 
-`E2E` measures the full training epoch: batch loading + host-to-device transfer + 2-layer GraphSAGE (`hidden=256`) forward, loss, backward, and optimizer step. Only E2E totals are compared head-to-head; PyG's multi-worker IPC and background CPU contention affect both transfer (`562 ms` vs `185 ms` at 4 threads on `ogbn-products`) and model execution.
+`E2E` measures a full training epoch: batch loading, host-to-device transfer, and a two-layer GraphSAGE model (hidden size 256), including forward pass, loss calculation, backpropagation, and optimizer step. At four threads on `ogbn-products`, transfer took 574 ms with PyG and 188 ms with Rill. PyG's multi-worker inter-process communication (IPC) and CPU contention can also affect transfer and model timings. Compare E2E totals as measurements of these configurations, not as isolated model-performance results.
 
 ### 4. Peak Host Memory & Construction (`ogbn-products`)
 
-| Metric | Threads | Rill | PyG | Delta |
+| Metric | Threads | Rill | PyG | Difference (Rill vs. PyG) |
 | --- | ---: | ---: | ---: | ---: |
-| **Peak RSS** (baseline 7,466 MB) | 1 | 7,466 MB | 10,793 MB | **-3.33 GB (-31%)** |
-| **Peak RSS** (baseline 3,766 MB) | 4 | 5,291 MB | 9,087 MB | **-3.80 GB (-42%)** |
-| **Loader construction** (one-time) | 1 | 12.07 s | 10.52 s | +1.54 s |
-| **Loader construction** (one-time) | 4 | 10.25 s | 6.33 s | +3.93 s |
+| **Peak RSS** (baseline 7,456 MB) | 1 | 7,456 MB | 10,783 MB | **3.33 GB (31%) less** |
+| **Peak RSS** (baseline 3,781 MB) | 4 | 5,695 MB | 9,491 MB | **3.80 GB (40%) less** |
+| **Loader construction** (one-time) | 1 | 12.25 s | 11.36 s | Rill +0.89 s |
+| **Loader construction** (one-time) | 4 | 10.82 s | 6.96 s | Rill +3.86 s |
 
-Rill eagerly builds its CSC index in parallel and borrows contiguous `float32` node/edge feature buffers without copying, whereas PyG defers part of its setup to the first iteration. At 4 threads, Rill's extra `~3.93 s` construction cost is recovered in **~1.3 epochs**.
+Rill builds its CSC index during loader construction and borrows contiguous `float32` node and edge feature buffers without copying. PyG defers part of its setup until iteration. At four threads, Rill's additional construction time of about 3.86 seconds is recovered in approximately 1.3 training epochs.
 
 <details>
 <summary><strong>Test environment</strong></summary>
@@ -174,19 +209,19 @@ Rill eagerly builds its CSC index in parallel and borrows contiguous `float32` n
 | Drop-in `RillBatch` (`batch.x`, `batch["x"]`, `batch.to(device)`) & `len(loader)` | Supported |
 | Heterogeneous graphs (`HeteroData`) & link prediction (`LinkNeighborLoader`) | Planned (Phase 2) |
 | Out-of-core / disk-backed graphs (e.g., `ogbn-papers100M`) | Planned (Phase 3) |
-| 16+ core scaling & GPU SM occupancy benchmarks | Not yet benchmarked |
+| 16+ core scaling and GPU occupancy | Thread sweep measured on a 4-vCPU Kaggle host; scaling on 16+ CPU cores and GPU occupancy remain unverified |
 
 ---
 
 ## Reproducing Benchmarks
 
-Install the development and OGB benchmark extras (plus a compatible `pyg_lib` or `torch_sparse` build):
+Install the development and OGB benchmark dependencies, along with a compatible `pyg_lib` or `torch_sparse` build:
 
 ```bash
 python -m pip install ".[dev,benchmark]"
 ```
 
-Run the full multi-thread sweep with end-to-end GraphSAGE timing:
+Run the full thread-count sweep and collect end-to-end GraphSAGE timings:
 
 ```bash
 python -m examples.benchmark_full \
@@ -195,16 +230,25 @@ python -m examples.benchmark_full \
   --warmup 3 \
   --repeats 10 \
   --sweep \
+  --sweep-threads 1,4,8,16,32 \
   --e2e
 ```
 
-For a quick single-thread check on Cora:
+For a quick single-thread benchmark on Cora:
 
 ```bash
-python -m examples.benchmark_loader --dataset cora --warmup 3 --repeats 10 --threads 1
+python -m examples.benchmark_loader \
+  --dataset cora \
+  --warmup 3 \
+  --repeats 10 \
+  --threads 1
 ```
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, Rust/Python test commands, and benchmark methodology.
+
+The default sweep tests 1, 4, 8, 16, and 32 threads. Choose other thread counts
+with `--sweep-threads`. Counts above the host's available CPU capacity measure
+oversubscription, not additional-core scaling.
 
 ---
 
@@ -218,8 +262,8 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, Rust/Python test
 
 ## AI Disclosure
 
-Rill was built with significant assistance from AI coding tools. Architecture, design decisions, and research direction are human-driven; implementation, tests, benchmarks, and documentation were developed collaboratively with AI pair-programming. All code has been reviewed and tested by the author.
+AI tools assisted with parts of Rill's implementation, tests, benchmarks, and documentation. The project maintainer directs the architecture and design and is responsible for reviewing the project.
 
 ## License
 
-Dual-licensed under either the [MIT License](./LICENSE-MIT) or the [Apache License, Version 2.0](./LICENSE-APACHE), at your option.
+Rill is dual-licensed. You may use it under the terms of either the [MIT License](./LICENSE-MIT) or the [Apache License, Version 2.0](./LICENSE-APACHE).

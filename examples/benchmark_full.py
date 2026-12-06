@@ -2,7 +2,8 @@
 """Full benchmark: loader throughput, multi-thread scaling, end-to-end training, memory.
 
 This extends benchmark_loader.py with:
-  - Multi-thread sweep: Rill RAYON_NUM_THREADS and PyG num_workers at {1, 4, 8}.
+  - Multi-thread sweep: Rill RAYON_NUM_THREADS and PyG num_workers at
+    {1, 4, 8, 16, 32} by default.
   - Percentile-based statistics (p5, p25, p50/median, p75, p95) alongside
     mean, stdev, min, max.  Median is the primary metric; mean is reported
     for transparency.
@@ -538,7 +539,7 @@ def run_single(args):
 # ---------------------------------------------------------------------------
 
 def run_sweep(args):
-    thread_counts = [1, 4, 8]
+    thread_counts = [1, 4, 8, 16, 32]
     if args.sweep_threads:
         thread_counts = [int(t) for t in args.sweep_threads.split(",")]
 
@@ -652,7 +653,7 @@ def main():
     )
     parser.add_argument(
         "--sweep-threads", default=None,
-        help="Comma-separated thread counts for sweep (default: 1,4,8)",
+        help="Comma-separated thread counts for sweep (default: 1,4,8,16,32)",
     )
     parser.add_argument(
         "--skip-equiv-check", action="store_true",
