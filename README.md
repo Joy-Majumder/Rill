@@ -52,6 +52,8 @@ python -m pip install .
 ```
 
 **Requirements:** Python 3.8 or later, PyTorch 2.0 or later, and NumPy 1.22 or later.
+For project dependency setup and a step-by-step integration guide, see
+[Using Rill in a Python Project](./RILL_QUICKSTART.md).
 
 ---
 
