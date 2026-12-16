@@ -88,6 +88,31 @@ have shape `(num_nodes, num_features)`. `edge_attr` can have shape
 arrays to `float32`; use contiguous `float32` arrays to avoid conversion
 copies.
 
+## Heterogeneous PyG graphs
+
+`RillLoader` also accepts a PyG `HeteroData` object or a mapping with
+`node_types`, `edge_types`, `x_dict`, `edge_index_dict`, and optional
+`y_dict`/`edge_attr_dict` fields:
+
+```python
+from rill import RillLoader
+
+loader = RillLoader(
+    data,
+    num_neighbors=[10, 10],
+    batch_size=1024,
+    input_nodes=("paper", data["paper"].train_mask),
+)
+
+for batch in loader:
+    print(batch.x_dict)
+    print(batch.edge_index_dict)
+    print(batch.n_id_dict)
+```
+
+Heterogeneous batches use `x_dict`, `edge_index_dict`, `n_id_dict`, and optional
+`y_dict`/`edge_attr_dict` mappings keyed by node type or edge type.
+
 ## 3. Use batches in a training loop
 
 Each yielded batch contains a compact sampled subgraph. `batch_size` marks how

@@ -279,3 +279,38 @@ def test_dlpack_batch_survives_loader_deletion():
     assert torch.equal(batch.edge_index, expected_edge_index)
     assert torch.equal(batch.edge_attr, expected_edge_attr)
     assert torch.equal(batch.y, expected_y)
+
+
+def test_heterogeneous_loader_supports_node_and_edge_type_dicts():
+    data = {
+        "node_types": ["author", "paper"],
+        "edge_types": [("author", "writes", "paper")],
+        "x_dict": {
+            "author": torch.arange(4, dtype=torch.float32).reshape(2, 2),
+            "paper": torch.arange(8, dtype=torch.float32).reshape(4, 2),
+        },
+        "y_dict": {"paper": torch.tensor([0, 1, 0, 1])},
+        "edge_index_dict": {
+            ("author", "writes", "paper"): torch.tensor(
+                [[0, 1, 1], [0, 1, 3]], dtype=torch.long
+            )
+        },
+    }
+
+    loader = RillLoader(
+        data,
+        num_neighbors=[1, 1],
+        batch_size=2,
+        shuffle=False,
+        input_nodes={"paper": [1, 3]},
+    )
+    batch = next(iter(loader))
+
+    assert batch.batch_size == 2
+    assert batch.n_id_dict["paper"].tolist() == [1, 3]
+    assert set(batch.n_id_dict["author"].tolist()) == {1}
+    assert batch.x_dict["paper"].shape == (2, 2)
+    assert batch.edge_index_dict[("author", "writes", "paper")].shape == (2, 2)
+    assert batch.y_dict["paper"].tolist() == [1, 1]
+    assert batch.num_nodes == 3
+    assert batch.num_edges == 2
