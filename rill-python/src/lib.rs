@@ -10,8 +10,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyModule, PyTuple};
 use rand::prelude::SliceRandom;
 use rand::rngs::SmallRng;
-use rand::SeedableRng;
 use rand::Rng;
+use rand::SeedableRng;
 use rayon::prelude::*;
 use rill_core::graph::features::FeatureMatrix;
 use rill_core::{graph::Graph, sampler, tensor};
@@ -22,6 +22,17 @@ struct Labels {
     values: Vec<i64>,
     width: usize,
     is_vector: bool,
+}
+
+struct FloatLabels {
+    values: Vec<f32>,
+    width: usize,
+    is_vector: bool,
+}
+
+enum LinkLabels {
+    Integer(Labels),
+    Float(FloatLabels),
 }
 
 struct EdgeFeatures {
@@ -75,7 +86,9 @@ impl RillHeteroLoader {
         replace: bool,
     ) -> PyResult<Self> {
         if batch_size == 0 {
-            return Err(PyValueError::new_err("batch_size must be greater than zero"));
+            return Err(PyValueError::new_err(
+                "batch_size must be greater than zero",
+            ));
         }
 
         let node_names = if let Ok(names) = data.getattr("node_types") {
@@ -85,10 +98,14 @@ impl RillHeteroLoader {
                 .ok_or_else(|| PyKeyError::new_err("node_types is required"))?
                 .extract::<Vec<String>>()?
         } else {
-            return Err(PyValueError::new_err("heterogeneous data must provide node_types"));
+            return Err(PyValueError::new_err(
+                "heterogeneous data must provide node_types",
+            ));
         };
         if node_names.is_empty() {
-            return Err(PyValueError::new_err("heterogeneous data must contain at least one node type"));
+            return Err(PyValueError::new_err(
+                "heterogeneous data must contain at least one node type",
+            ));
         }
 
         let edge_names = if let Ok(names) = data.getattr("edge_types") {
@@ -108,19 +125,21 @@ impl RillHeteroLoader {
 
         let mut node_types = Vec::with_capacity(node_names.len());
         for name in &node_names {
-            let features_obj = x_dict
-                .get_item(name.as_str())?
-                .ok_or_else(|| PyKeyError::new_err(format!("x_dict is missing node type {name}")))?;
+            let features_obj = x_dict.get_item(name.as_str())?.ok_or_else(|| {
+                PyKeyError::new_err(format!("x_dict is missing node type {name}"))
+            })?;
             let feature_shape = array_shape(py, &features_obj)?;
             if feature_shape.len() != 2 {
                 return Err(PyValueError::new_err(format!(
                     "x for node type {name} must have shape (num_nodes, num_features)"
                 )));
             }
-            let num_nodes = u32::try_from(feature_shape[0])
-                .map_err(|_| PyValueError::new_err(format!("node type {name} has too many nodes")))?;
-            let num_features = u32::try_from(feature_shape[1])
-                .map_err(|_| PyValueError::new_err(format!("node type {name} has too many features")))?;
+            let num_nodes = u32::try_from(feature_shape[0]).map_err(|_| {
+                PyValueError::new_err(format!("node type {name} has too many nodes"))
+            })?;
+            let num_features = u32::try_from(feature_shape[1]).map_err(|_| {
+                PyValueError::new_err(format!("node type {name} has too many features"))
+            })?;
             let features = borrowed_feature_matrix(py, &features_obj, num_nodes, num_features)?;
 
             let labels = y_dict
@@ -176,12 +195,16 @@ impl RillHeteroLoader {
             let dst_count = node_types
                 .iter()
                 .find(|node| node.name == dst)
-                .ok_or_else(|| PyValueError::new_err(format!("unknown destination node type {dst}")))?
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!("unknown destination node type {dst}"))
+                })?
                 .num_nodes;
             let num_relation_nodes = src_count.max(dst_count);
             let edge_values = array_u32(py, &edge_index)?;
             if edge_values.len() != 2 * edge_shape[1] {
-                return Err(PyValueError::new_err("heterogeneous edge_index has an invalid shape"));
+                return Err(PyValueError::new_err(
+                    "heterogeneous edge_index has an invalid shape",
+                ));
             }
             let num_edges = u32::try_from(edge_shape[1])
                 .map_err(|_| PyValueError::new_err("heterogeneous edge type has too many edges"))?;
@@ -234,7 +257,9 @@ impl RillHeteroLoader {
 
         let fanout = parse_hetero_fanout(py, num_neighbors)?;
         if fanout.is_empty() {
-            return Err(PyValueError::new_err("num_neighbors must contain at least one hop"));
+            return Err(PyValueError::new_err(
+                "num_neighbors must contain at least one hop",
+            ));
         }
 
         let mut selected_input_nodes = HashMap::new();
@@ -245,7 +270,9 @@ impl RillHeteroLoader {
                     let node = node_types
                         .iter()
                         .find(|node| node.name == name)
-                        .ok_or_else(|| PyValueError::new_err(format!("unknown input node type {name}")))?;
+                        .ok_or_else(|| {
+                            PyValueError::new_err(format!("unknown input node type {name}"))
+                        })?;
                     let selected = array_input_nodes(py, &value, node.num_nodes as usize)?;
                     selected_input_nodes.insert(name, selected);
                 }
@@ -260,7 +287,9 @@ impl RillHeteroLoader {
                 let node = node_types
                     .iter()
                     .find(|node| node.name == name)
-                    .ok_or_else(|| PyValueError::new_err(format!("unknown input node type {name}")))?;
+                    .ok_or_else(|| {
+                        PyValueError::new_err(format!("unknown input node type {name}"))
+                    })?;
                 let selected = array_input_nodes(py, &value, node.num_nodes as usize)?;
                 selected_input_nodes.insert(name, selected);
             } else {
@@ -273,7 +302,9 @@ impl RillHeteroLoader {
             selected_input_nodes.insert(first.name.clone(), (0..first.num_nodes).collect());
         }
         if selected_input_nodes.is_empty() {
-            return Err(PyValueError::new_err("input_nodes must select at least one node type"));
+            return Err(PyValueError::new_err(
+                "input_nodes must select at least one node type",
+            ));
         }
         let primary_node_type = selected_input_nodes.keys().next().cloned().unwrap();
         let mut seen = std::collections::HashSet::new();
@@ -335,20 +366,25 @@ impl RillHeteroLoader {
         if self.cursor >= primary_nodes.len() {
             return Ok(None);
         }
-        let end = self.cursor.saturating_add(self.batch_size).min(primary_nodes.len());
+        let end = self
+            .cursor
+            .saturating_add(self.batch_size)
+            .min(primary_nodes.len());
         let seeds = primary_nodes[self.cursor..end].to_vec();
         self.cursor = end;
 
-        let computed = py.allow_threads(|| -> rill_core::Result<_> {
-            sample_heterogeneous_batch(
-                &self.edge_types,
-                &self.primary_node_type,
-                &seeds,
-                &self.num_neighbors,
-                self.seed.wrapping_add(self.epoch),
-                self.replace,
-            )
-        }).map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        let computed = py
+            .allow_threads(|| -> rill_core::Result<_> {
+                sample_heterogeneous_batch(
+                    &self.edge_types,
+                    &self.primary_node_type,
+                    &seeds,
+                    &self.num_neighbors,
+                    self.seed.wrapping_add(self.epoch),
+                    self.replace,
+                )
+            })
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
 
         let batch = PyDict::new_bound(py);
         let x_dict = PyDict::new_bound(py);
@@ -358,7 +394,11 @@ impl RillHeteroLoader {
         let edge_attr_dict = PyDict::new_bound(py);
 
         for (node_type, node_ids) in &computed.nodes {
-            let node = self.node_types.iter().find(|item| item.name == *node_type).unwrap();
+            let node = self
+                .node_types
+                .iter()
+                .find(|item| item.name == *node_type)
+                .unwrap();
             let features = tensor::assemble_feature_tensor(&node.features, node_ids)
                 .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
             x_dict.set_item(node_type, features.into_pyarray_bound(py))?;
@@ -368,13 +408,16 @@ impl RillHeteroLoader {
             )?;
             if let Some(labels) = &node.labels {
                 if node_type == &self.primary_node_type {
-                    let seed_nodes: Vec<u32> = node_ids[..computed.batch_size.min(node_ids.len())].to_vec();
-                    let selected = tensor::assemble_labels(&labels.values, labels.width, &seed_nodes)
-                        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+                    let seed_nodes: Vec<u32> =
+                        node_ids[..computed.batch_size.min(node_ids.len())].to_vec();
+                    let selected =
+                        tensor::assemble_labels(&labels.values, labels.width, &seed_nodes)
+                            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
                     if labels.is_vector {
                         y_dict.set_item(
                             node_type,
-                            Array1::from_iter(selected.column(0).iter().copied()).into_pyarray_bound(py),
+                            Array1::from_iter(selected.column(0).iter().copied())
+                                .into_pyarray_bound(py),
                         )?;
                     } else {
                         y_dict.set_item(node_type, selected.into_pyarray_bound(py))?;
@@ -390,7 +433,11 @@ impl RillHeteroLoader {
             let edge_index = tensor::assemble_edge_index(edges)
                 .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
             edge_index_dict.set_item(
-                (edge_type.0.as_str(), edge_type.1.as_str(), edge_type.2.as_str()),
+                (
+                    edge_type.0.as_str(),
+                    edge_type.1.as_str(),
+                    edge_type.2.as_str(),
+                ),
                 edge_index.into_pyarray_bound(py),
             )?;
         }
@@ -398,12 +445,19 @@ impl RillHeteroLoader {
             let values = tensor::assemble_feature_tensor(edge_features, edge_ids)
                 .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
             let output = if *is_vector {
-                Array1::from_iter(values.column(0).iter().copied()).into_pyarray_bound(py).into_any().unbind()
+                Array1::from_iter(values.column(0).iter().copied())
+                    .into_pyarray_bound(py)
+                    .into_any()
+                    .unbind()
             } else {
                 values.into_pyarray_bound(py).into_any().unbind()
             };
             edge_attr_dict.set_item(
-                (edge_type.0.as_str(), edge_type.1.as_str(), edge_type.2.as_str()),
+                (
+                    edge_type.0.as_str(),
+                    edge_type.1.as_str(),
+                    edge_type.2.as_str(),
+                ),
                 output,
             )?;
         }
@@ -438,10 +492,13 @@ fn hetero_dict<'py>(
         let value = dict
             .get_item(name)?
             .ok_or_else(|| PyKeyError::new_err(format!("{name} is required")))?;
-        value.downcast_into::<PyDict>().map_err(|error| PyValueError::new_err(error.to_string()))
+        value
+            .downcast_into::<PyDict>()
+            .map_err(|error| PyValueError::new_err(error.to_string()))
     } else {
         let value = data.getattr(name)?;
-        value.downcast::<PyDict>()
+        value
+            .downcast::<PyDict>()
             .map(|dict| dict.clone())
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
@@ -454,7 +511,8 @@ fn hetero_dict_optional<'py>(
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     if let Ok(dict) = data.downcast::<PyDict>() {
         if let Some(value) = dict.get_item(name)? {
-            return value.downcast::<PyDict>()
+            return value
+                .downcast::<PyDict>()
                 .map(|dict| Some(dict.clone()))
                 .map_err(|error| PyValueError::new_err(error.to_string()));
         }
@@ -465,7 +523,8 @@ fn hetero_dict_optional<'py>(
         if value.is_none() {
             return Ok(None);
         }
-        return value.downcast::<PyDict>()
+        return value
+            .downcast::<PyDict>()
             .map(|dict| Some(dict.clone()))
             .map_err(|error| PyValueError::new_err(error.to_string()));
     }
@@ -499,8 +558,7 @@ fn parse_hetero_fanout(_py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Ve
 }
 
 fn hetero_node_seed(seed: u64, hop: u64, position: u64, node: u32) -> u64 {
-    seed
-        .wrapping_add(hop.wrapping_mul(0x9E3779B97F4A7C15))
+    seed.wrapping_add(hop.wrapping_mul(0x9E3779B97F4A7C15))
         .wrapping_add(position.wrapping_mul(0xBF58476D1CE4E5B9))
         .wrapping_add(u64::from(node).wrapping_mul(0x94D049BB133111EB))
 }
@@ -512,14 +570,24 @@ fn choose_hetero_neighbors(
     seed: u64,
 ) -> Vec<(u32, usize)> {
     if fanout == u32::MAX {
-        return neighbors.iter().copied().enumerate().map(|(i, node)| (node, i)).collect();
+        return neighbors
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, node)| (node, i))
+            .collect();
     }
     let limit = fanout as usize;
     if limit == 0 {
         return Vec::new();
     }
     if !replace && neighbors.len() <= limit {
-        return neighbors.iter().copied().enumerate().map(|(i, node)| (node, i)).collect();
+        return neighbors
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, node)| (node, i))
+            .collect();
     }
     let mut rng = SmallRng::seed_from_u64(seed);
     let mut selected = Vec::with_capacity(limit);
@@ -532,7 +600,11 @@ fn choose_hetero_neighbors(
         let mut offsets = (0..neighbors.len()).collect::<Vec<_>>();
         offsets.shuffle(&mut rng);
         offsets.truncate(limit);
-        selected.extend(offsets.into_iter().map(|offset| (neighbors[offset], offset)));
+        selected.extend(
+            offsets
+                .into_iter()
+                .map(|offset| (neighbors[offset], offset)),
+        );
     }
     selected
 }
@@ -577,10 +649,7 @@ fn sample_heterogeneous_batch(
             let mut relation_edges = Vec::new();
             let mut relation_edge_ids = Vec::new();
             for (position, &target) in targets.iter().enumerate() {
-                let target_local = match local
-                    .get(&relation.dst)
-                    .and_then(|map| map.get(&target))
-                {
+                let target_local = match local.get(&relation.dst).and_then(|map| map.get(&target)) {
                     Some(&value) => value,
                     None => continue,
                 };
@@ -597,10 +666,7 @@ fn sample_heterogeneous_batch(
                     let source_local = if let Some(&value) = src_map.get(&source) {
                         value
                     } else {
-                        let value = nodes
-                            .entry(relation.src.clone())
-                            .or_default()
-                            .len() as u32;
+                        let value = nodes.entry(relation.src.clone()).or_default().len() as u32;
                         nodes
                             .get_mut(&relation.src)
                             .expect("source node list created")
@@ -659,8 +725,11 @@ struct RillLoader {
     features: FeatureMatrix,
     edge_features: Option<EdgeFeatures>,
     labels: Option<Labels>,
+    link_edges: Option<Vec<[u32; 2]>>,
+    link_labels: Option<LinkLabels>,
     input_nodes: Vec<u32>,
     order: Vec<u32>,
+    link_order: Vec<usize>,
     num_neighbors: Vec<u32>,
     batch_size: usize,
     cursor: usize,
@@ -673,7 +742,7 @@ struct RillLoader {
 #[pymethods]
 impl RillLoader {
     #[new]
-    #[pyo3(signature = (data, num_neighbors, batch_size=1024, shuffle=true, seed=42, input_nodes=None, replace=false))]
+    #[pyo3(signature = (data, num_neighbors, batch_size=1024, shuffle=true, seed=42, input_nodes=None, replace=false, edge_label_index=None, edge_label=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -684,6 +753,8 @@ impl RillLoader {
         seed: u64,
         input_nodes: Option<&Bound<'_, PyAny>>,
         replace: bool,
+        edge_label_index: Option<&Bound<'_, PyAny>>,
+        edge_label: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         if num_neighbors.is_empty() {
             return Err(PyValueError::new_err(
@@ -731,6 +802,41 @@ impl RillLoader {
         if edge_values.len() != edge_shape[0] * edge_shape[1] {
             return Err(PyValueError::new_err("edge_index has an invalid shape"));
         }
+        let link_edges = edge_label_index
+            .map(|value| {
+                let shape = array_shape(py, value)?;
+                if shape.len() != 2 || shape[0] != 2 {
+                    return Err(PyValueError::new_err(
+                        "edge_label_index must have shape (2, num_links)",
+                    ));
+                }
+                let values = array_u32(py, value)?;
+                if values.len() != shape[0] * shape[1] {
+                    return Err(PyValueError::new_err(
+                        "edge_label_index has an invalid shape",
+                    ));
+                }
+                let links: Vec<[u32; 2]> = (0..shape[1])
+                    .map(|index| [values[index], values[shape[1] + index]])
+                    .collect();
+                if let Some(&node) = links.iter().flatten().find(|&&node| node >= num_nodes) {
+                    return Err(PyValueError::new_err(format!(
+                        "edge_label_index node {node} is outside the graph's node range"
+                    )));
+                }
+                Ok(links)
+            })
+            .transpose()?;
+        if edge_label.is_some() && link_edges.is_none() {
+            return Err(PyValueError::new_err(
+                "edge_label requires edge_label_index",
+            ));
+        }
+        let link_labels = edge_label
+            .zip(link_edges.as_ref())
+            .map(|(value, links)| parse_link_labels(py, value, links.len()))
+            .transpose()?;
+
         let num_edges = edge_shape[1];
         let edge_features = optional_value(data, "edge_attr")?
             .map(|value| {
@@ -802,7 +908,14 @@ impl RillLoader {
             })
             .transpose()?;
 
-        let requested_nodes = if let Some(nodes) = input_nodes {
+        if link_edges.is_some() && input_nodes.is_some() {
+            return Err(PyValueError::new_err(
+                "input_nodes cannot be combined with edge_label_index",
+            ));
+        }
+        let requested_nodes = if link_edges.is_some() {
+            Vec::new()
+        } else if let Some(nodes) = input_nodes {
             array_input_nodes(py, nodes, num_nodes as usize)?
         } else {
             (0..num_nodes).collect()
@@ -823,6 +936,11 @@ impl RillLoader {
             features,
             edge_features,
             labels,
+            link_order: link_edges
+                .as_ref()
+                .map_or_else(Vec::new, |links| (0..links.len()).collect()),
+            link_edges,
+            link_labels,
             input_nodes: input_nodes.clone(),
             order: input_nodes,
             num_neighbors,
@@ -836,29 +954,63 @@ impl RillLoader {
     }
 
     fn __len__(&self) -> usize {
-        self.input_nodes.len().div_ceil(self.batch_size)
+        self.link_edges.as_ref().map_or_else(
+            || self.input_nodes.len().div_ceil(self.batch_size),
+            |links| links.len().div_ceil(self.batch_size),
+        )
     }
 
     fn reset(&mut self) {
         self.order.clone_from(&self.input_nodes);
+        self.link_order = self
+            .link_edges
+            .as_ref()
+            .map_or_else(Vec::new, |links| (0..links.len()).collect());
         self.cursor = 0;
         if self.shuffle {
             let mut rng = SmallRng::seed_from_u64(self.seed.wrapping_add(self.epoch));
-            self.order.shuffle(&mut rng);
+            if self.link_edges.is_some() {
+                self.link_order.shuffle(&mut rng);
+            } else {
+                self.order.shuffle(&mut rng);
+            }
         }
         self.epoch = self.epoch.wrapping_add(1);
     }
 
     fn next_batch(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
-        if self.cursor >= self.order.len() {
-            return Ok(None);
-        }
-        let end = self
-            .cursor
-            .saturating_add(self.batch_size)
-            .min(self.order.len());
-        let seeds = self.order[self.cursor..end].to_vec();
-        self.cursor = end;
+        let (seeds, selected_links, selected_link_ids) = if let Some(link_edges) = &self.link_edges
+        {
+            if self.cursor >= self.link_order.len() {
+                return Ok(None);
+            }
+            let end = self
+                .cursor
+                .saturating_add(self.batch_size)
+                .min(self.link_order.len());
+            let link_ids = self.link_order[self.cursor..end].to_vec();
+            self.cursor = end;
+            let links: Vec<[u32; 2]> = link_ids.iter().map(|&index| link_edges[index]).collect();
+            let mut seen = std::collections::HashSet::with_capacity(links.len() * 2);
+            let seeds = links
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|node| seen.insert(*node))
+                .collect();
+            (seeds, Some(links), Some(link_ids))
+        } else {
+            if self.cursor >= self.order.len() {
+                return Ok(None);
+            }
+            let end = self
+                .cursor
+                .saturating_add(self.batch_size)
+                .min(self.order.len());
+            let seeds = self.order[self.cursor..end].to_vec();
+            self.cursor = end;
+            (seeds, None, None)
+        };
 
         let computed = py
             .allow_threads(|| -> rill_core::Result<_> {
@@ -880,9 +1032,31 @@ impl RillLoader {
                 let labels = self
                     .labels
                     .as_ref()
+                    .filter(|_| selected_links.is_none())
                     .map(|labels| {
                         let seed_nodes = &sampled.nodes[..sampled.batch_size];
                         tensor::assemble_labels(&labels.values, labels.width, seed_nodes)
+                    })
+                    .transpose()?;
+                let edge_label_index = selected_links
+                    .as_ref()
+                    .map(|links| {
+                        let node_to_local: HashMap<u32, u32> = sampled
+                            .nodes
+                            .iter()
+                            .enumerate()
+                            .map(|(index, &node)| (node, index as u32))
+                            .collect();
+                        let local_links: Vec<[u32; 2]> = links
+                            .iter()
+                            .map(|[src, dst]| {
+                                [
+                                    *node_to_local.get(src).expect("link source is a seed"),
+                                    *node_to_local.get(dst).expect("link target is a seed"),
+                                ]
+                            })
+                            .collect();
+                        tensor::assemble_edge_index(&local_links)
                     })
                     .transpose()?;
                 Ok((
@@ -892,10 +1066,35 @@ impl RillLoader {
                     edge_attr,
                     node_ids,
                     labels,
+                    edge_label_index,
                 ))
             })
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
-        let (batch_size, features, edge_index, edge_attr, node_ids, labels) = computed;
+        let (
+            sampled_node_batch_size,
+            features,
+            edge_index,
+            edge_attr,
+            node_ids,
+            labels,
+            edge_label_index,
+        ) = computed;
+        let selected_label_ids: Option<Vec<u32>> = selected_link_ids
+            .as_ref()
+            .map(|link_ids| {
+                link_ids
+                    .iter()
+                    .map(|&index| {
+                        u32::try_from(index).map_err(|_| {
+                            PyValueError::new_err("edge_label_index has too many links")
+                        })
+                    })
+                    .collect()
+            })
+            .transpose()?;
+        let batch_size = selected_links
+            .as_ref()
+            .map_or(sampled_node_batch_size, Vec::len);
 
         let batch = PyDict::new_bound(py);
         batch.set_item("x", features.into_pyarray_bound(py))?;
@@ -910,6 +1109,50 @@ impl RillLoader {
         }
         batch.set_item("n_id", node_ids.into_pyarray_bound(py))?;
         batch.set_item("batch_size", batch_size)?;
+        if let (Some(edge_label_index), Some(input_ids), Some(link_ids)) = (
+            edge_label_index,
+            selected_link_ids.as_ref(),
+            selected_label_ids.as_ref(),
+        ) {
+            batch.set_item("edge_label_index", edge_label_index.into_pyarray_bound(py))?;
+            batch.set_item(
+                "input_id",
+                Array1::from_iter(input_ids.iter().map(|&index| index as i64))
+                    .into_pyarray_bound(py),
+            )?;
+            if let Some(link_labels) = &self.link_labels {
+                match link_labels {
+                    LinkLabels::Integer(labels) => {
+                        let selected =
+                            tensor::assemble_labels(&labels.values, labels.width, link_ids)
+                                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+                        if labels.is_vector {
+                            batch.set_item(
+                                "edge_label",
+                                Array1::from_iter(selected.column(0).iter().copied())
+                                    .into_pyarray_bound(py),
+                            )?;
+                        } else {
+                            batch.set_item("edge_label", selected.into_pyarray_bound(py))?;
+                        }
+                    }
+                    LinkLabels::Float(labels) => {
+                        let selected =
+                            assemble_float_labels(&labels.values, labels.width, link_ids)
+                                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+                        if labels.is_vector {
+                            batch.set_item(
+                                "edge_label",
+                                Array1::from_iter(selected.column(0).iter().copied())
+                                    .into_pyarray_bound(py),
+                            )?;
+                        } else {
+                            batch.set_item("edge_label", selected.into_pyarray_bound(py))?;
+                        }
+                    }
+                }
+            }
+        }
 
         if let (Some(labels), Some(selected)) = (&self.labels, labels) {
             if labels.is_vector {
@@ -975,6 +1218,95 @@ fn array_shape(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>>
 fn array_i64(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<i64>> {
     let array = numpy_array(py, value)?;
     array_i64_from_array(py, &array)
+}
+
+fn array_f32(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
+    let array = numpy_array(py, value)?;
+    let array = numpy_array_as(py, &array, "float32")?;
+    let array = array
+        .downcast::<PyArrayDyn<f32>>()
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let readonly = array.readonly();
+    let values = readonly
+        .as_slice()
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(values.to_vec())
+}
+
+fn parse_link_labels(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    num_links: usize,
+) -> PyResult<LinkLabels> {
+    let shape = array_shape(py, value)?;
+    if !(shape.len() == 1 || shape.len() == 2) || shape[0] != num_links {
+        return Err(PyValueError::new_err(
+            "edge_label must have shape (num_links,) or (num_links, num_targets)",
+        ));
+    }
+    let width = shape.get(1).copied().unwrap_or(1);
+    if width == 0 {
+        return Err(PyValueError::new_err(
+            "edge_label must contain at least one target",
+        ));
+    }
+    let array = numpy_array(py, value)?;
+    let kind = array
+        .getattr("dtype")?
+        .getattr("kind")?
+        .extract::<String>()?;
+    match kind.as_str() {
+        "i" | "u" => {
+            let values = array_i64(py, value)?;
+            if values.len() != num_links * width {
+                return Err(PyValueError::new_err("edge_label has an invalid shape"));
+            }
+            Ok(LinkLabels::Integer(Labels {
+                values,
+                width,
+                is_vector: shape.len() == 1,
+            }))
+        }
+        "f" | "b" => {
+            let values = array_f32(py, value)?;
+            if values.len() != num_links * width {
+                return Err(PyValueError::new_err("edge_label has an invalid shape"));
+            }
+            Ok(LinkLabels::Float(FloatLabels {
+                values,
+                width,
+                is_vector: shape.len() == 1,
+            }))
+        }
+        _ => Err(PyValueError::new_err(
+            "edge_label must contain numeric values",
+        )),
+    }
+}
+
+fn assemble_float_labels(
+    labels: &[f32],
+    width: usize,
+    link_ids: &[u32],
+) -> rill_core::Result<ndarray::Array2<f32>> {
+    if width == 0 || labels.len() % width != 0 {
+        return Err(rill_core::RillError::TensorAssembly(
+            "edge labels must contain complete rows".into(),
+        ));
+    }
+    let num_links = labels.len() / width;
+    let mut selected = Vec::with_capacity(link_ids.len() * width);
+    for &link in link_ids {
+        if link as usize >= num_links {
+            return Err(rill_core::RillError::TensorAssembly(format!(
+                "edge label row index {link} is out of range"
+            )));
+        }
+        let start = link as usize * width;
+        selected.extend_from_slice(&labels[start..start + width]);
+    }
+    ndarray::Array2::from_shape_vec((link_ids.len(), width), selected)
+        .map_err(|error| rill_core::RillError::TensorAssembly(error.to_string()))
 }
 
 fn array_u32(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<u32>> {

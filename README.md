@@ -210,7 +210,8 @@ Rill builds its CSC index during loader construction and borrows contiguous `flo
 | Multi-hop inbound sampling (`num_neighbors`, `-1` all-neighbors, `replace=True`) | Supported |
 | Drop-in `RillBatch` (`batch.x`, `batch["x"]`, `batch.to(device)`) & `len(loader)` | Supported |
 | Heterogeneous graphs (`HeteroData`) | Supported |
-| Link prediction (`LinkNeighborLoader`) | Planned (Phase 2) |
+| Homogeneous edge-centric sampling (`RillLinkLoader`, caller-supplied links) | Supported |
+| PyG `LinkNeighborLoader` API parity and heterogeneous link sampling | Planned (Phase 2) |
 | Out-of-core / disk-backed graphs (e.g., `ogbn-papers100M`) | Planned (Phase 3) |
 | 16+ core scaling and GPU occupancy | Thread sweep measured on a 4-vCPU Kaggle host; scaling on 16+ CPU cores and GPU occupancy remain unverified |
 
@@ -257,7 +258,7 @@ oversubscription, not additional-core scaling.
 
 ## Roadmap
 
-- Heterogeneous graph (`HeteroData`) and edge-centric (`LinkNeighborLoader`) sampling
+- Weighted neighbor sampling and broader PyG `LinkNeighborLoader` compatibility
 - Out-of-core / memory-mapped graph storage for `ogbn-papers100M`
 - 16+ core scaling and `Reddit` benchmarks
 

@@ -121,3 +121,35 @@ class RillLoader:
                 for key, value in batch.items()
             }
         )
+
+
+class RillLinkLoader(RillLoader):
+    """Yield sampled subgraphs around batches of homogeneous link examples.
+
+    ``edge_label_index`` contains the source and destination node IDs for the
+    links to predict. These links are separate from ``data.edge_index``, which
+    supplies message-passing edges.
+    """
+
+    def __init__(
+        self,
+        data,
+        num_neighbors,
+        edge_label_index,
+        edge_label=None,
+        batch_size=1024,
+        shuffle=True,
+        seed=42,
+        replace=False,
+    ):
+        self._native = _rill.RillLoader(
+            data,
+            num_neighbors,
+            batch_size,
+            shuffle,
+            seed,
+            None,
+            replace,
+            edge_label_index,
+            edge_label,
+        )

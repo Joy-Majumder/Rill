@@ -113,6 +113,35 @@ for batch in loader:
 Heterogeneous batches use `x_dict`, `edge_index_dict`, `n_id_dict`, and optional
 `y_dict`/`edge_attr_dict` mappings keyed by node type or edge type.
 
+## Homogeneous link prediction
+
+Use `RillLinkLoader` to sample neighborhoods around caller-supplied link pairs.
+`data.edge_index` supplies message-passing edges; `edge_label_index` supplies
+the links to predict. Remove held-out target edges from `data.edge_index` as
+needed to avoid information leakage. Rill does not generate negative links.
+
+```python
+from rill import RillLinkLoader
+
+loader = RillLinkLoader(
+    data,
+    num_neighbors=[10, 10],
+    edge_label_index=train_edge_label_index,  # shape (2, num_links)
+    edge_label=train_edge_labels,             # optional, one label per link
+    batch_size=1024,  # links per batch
+    shuffle=True,
+    seed=42,
+)
+
+for batch in loader:
+    # Link endpoints are remapped to rows in batch.x.
+    print(batch.edge_label_index, batch.edge_label, batch.input_id)
+```
+
+`batch.edge_label_index` uses local node indices, `batch.n_id` maps those
+indices back to original graph nodes, and `batch.input_id` identifies the
+input links. Integer and floating-point link labels are supported.
+
 ## 3. Use batches in a training loop
 
 Each yielded batch contains a compact sampled subgraph. `batch_size` marks how

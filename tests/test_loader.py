@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from rill import RillLoader
+from rill import RillLinkLoader, RillLoader
 
 
 def graph_data():
@@ -314,3 +314,70 @@ def test_heterogeneous_loader_supports_node_and_edge_type_dicts():
     assert batch.y_dict["paper"].tolist() == [1, 1]
     assert batch.num_nodes == 3
     assert batch.num_edges == 2
+
+
+def test_link_loader_batches_edges_and_maps_link_endpoints_locally():
+    links = torch.tensor([[1, 0, 3], [3, 1, 2]], dtype=torch.long)
+    labels = torch.tensor([1, 0, 1], dtype=torch.long)
+    loader = RillLinkLoader(
+        graph_data(),
+        num_neighbors=[1],
+        edge_label_index=links,
+        edge_label=labels,
+        batch_size=2,
+        shuffle=False,
+    )
+
+    batches = list(loader)
+    assert len(loader) == 2
+    assert [batch.batch_size for batch in batches] == [2, 1]
+    assert [batch.input_id.tolist() for batch in batches] == [[0, 1], [2]]
+    assert [batch.edge_label.tolist() for batch in batches] == [[1, 0], [1]]
+
+    for batch in batches:
+        local_links = batch.edge_label_index.t().tolist()
+        original_nodes = batch.n_id.tolist()
+        expected_links = links[:, batch.input_id].t().tolist()
+        assert [
+            (original_nodes[src], original_nodes[dst]) for src, dst in local_links
+        ] == [tuple(link) for link in expected_links]
+
+    assert [batch.batch_size for batch in list(loader)] == [2, 1]
+
+
+def test_link_loader_preserves_float_multitarget_labels():
+    links = torch.tensor([[0, 2], [3, 0]], dtype=torch.long)
+    labels = torch.tensor([[0.25, 0.75], [1.0, 0.0]], dtype=torch.float32)
+    batch = next(
+        iter(
+            RillLinkLoader(
+                graph_data(),
+                num_neighbors=[1],
+                edge_label_index=links,
+                edge_label=labels,
+                batch_size=2,
+                shuffle=False,
+            )
+        )
+    )
+
+    assert batch.edge_label.dtype == torch.float32
+    assert torch.equal(batch.edge_label, labels)
+    assert batch.edge_label_index.shape == (2, 2)
+
+
+def test_link_loader_rejects_invalid_link_indices_and_labels():
+    with pytest.raises(ValueError, match="edge_label_index"):
+        RillLinkLoader(
+            graph_data(),
+            num_neighbors=[1],
+            edge_label_index=torch.tensor([[0], [4]]),
+        )
+
+    with pytest.raises(ValueError, match="edge_label"):
+        RillLinkLoader(
+            graph_data(),
+            num_neighbors=[1],
+            edge_label_index=torch.tensor([[0, 1], [1, 2]]),
+            edge_label=torch.tensor([1]),
+        )
