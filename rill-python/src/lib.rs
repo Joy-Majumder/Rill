@@ -75,6 +75,7 @@ struct RillHeteroLoader {
 impl RillHeteroLoader {
     #[new]
     #[pyo3(signature = (data, num_neighbors, batch_size=1024, shuffle=true, seed=42, input_nodes=None, replace=false))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         data: &Bound<'_, PyAny>,
@@ -476,10 +477,14 @@ impl RillHeteroLoader {
     }
 }
 
+type EdgeTypeKey = (String, String, String);
+type HeteroEdges = Vec<(EdgeTypeKey, Vec<[u32; 2]>)>;
+type HeteroEdgeAttrs = Vec<(EdgeTypeKey, Vec<u32>, FeatureMatrix, bool)>;
+
 struct HeteroBatchOutput {
     nodes: HashMap<String, Vec<u32>>,
-    edges: Vec<((String, String, String), Vec<[u32; 2]>)>,
-    edge_attrs: Vec<((String, String, String), Vec<u32>, FeatureMatrix, bool)>,
+    edges: HeteroEdges,
+    edge_attrs: HeteroEdgeAttrs,
     batch_size: usize,
 }
 
@@ -499,7 +504,7 @@ fn hetero_dict<'py>(
         let value = data.getattr(name)?;
         value
             .downcast::<PyDict>()
-            .map(|dict| dict.clone())
+            .cloned()
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 }
@@ -634,8 +639,8 @@ fn sample_heterogeneous_batch(
     local.insert(primary_node_type.to_string(), primary_local);
     frontier.insert(primary_node_type.to_string(), seeds.to_vec());
 
-    let mut edges: Vec<((String, String, String), Vec<[u32; 2]>)> = Vec::new();
-    let mut edge_attrs: Vec<((String, String, String), Vec<u32>, FeatureMatrix, bool)> = Vec::new();
+    let mut edges: HeteroEdges = Vec::new();
+    let mut edge_attrs: HeteroEdgeAttrs = Vec::new();
 
     for (hop, &fanout) in num_neighbors.iter().enumerate() {
         let mut next_frontier: HashMap<String, Vec<u32>> = HashMap::new();
@@ -1289,7 +1294,7 @@ fn assemble_float_labels(
     width: usize,
     link_ids: &[u32],
 ) -> rill_core::Result<ndarray::Array2<f32>> {
-    if width == 0 || labels.len() % width != 0 {
+    if width == 0 || !labels.chunks_exact(width).remainder().is_empty() {
         return Err(rill_core::RillError::TensorAssembly(
             "edge labels must contain complete rows".into(),
         ));
