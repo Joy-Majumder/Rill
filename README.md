@@ -28,8 +28,8 @@ Rill accelerates mini-batch graph neural network (GNN) data loading by moving gr
 
 In the benchmark runs documented below, Rill was evaluated on `ogbn-products` (2.4M nodes, 124M edges) and `ogbn-arxiv` (169K nodes, 1.17M edges) with a two-layer GraphSAGE model. On the four-vCPU Kaggle host, the `ogbn-products` results include:
 
-- **8.47× faster** batch loading and **3.64× faster** end-to-end training at four threads.
-- **3.80 GB (40%) lower** peak host memory at four threads.
+- **8.53× faster** batch loading and **3.44× faster** end-to-end training at four threads.
+- **3.80 GB (42%) lower** peak host memory at four threads.
 - Comparable sampled subgraph sizes and matching tensor dtypes and contiguity.
 
 These are measurements from the documented environment, not performance guarantees for other hardware or workloads.
@@ -144,23 +144,23 @@ may behave differently across hardware and workloads.
 
 ### 1. Controlled Equivalence
 
-Both loaders were run with the same input seeds and workload settings. The following table reports median batch sizes across 79 batches on `ogbn-products`, along with tensor layout:
+Both loaders were run with the same input seeds and workload settings. The following table reports median batch sizes across 79 batches from the four-thread `ogbn-products` run, along with tensor layout:
 
 | Loader | Median nodes per batch | Median edges per batch | `x` dtype / contiguous | `edge_index` dtype / contiguous |
 | --- | ---: | ---: | --- | --- |
 | **Rill** | 24,659 | 27,591 | `float32` / `True` | `int64` / `True` |
-| **PyG (`pyg_lib`)** | 24,690 | 27,567 | `float32` / `True` | `int64` / `True` |
+| **PyG (`pyg_lib`)** | 24,687 | 27,566 | `float32` / `True` | `int64` / `True` |
 | **Ratio (Rill / PyG)** | **0.999×** | **1.001×** | **Match** | **Match** |
 
 ### 2. `ogbn-products` (2,449,029 nodes, 123,718,280 edges)
 
 | Rill threads | PyG workers | Rill loader | PyG loader | Loader speedup (PyG/Rill) | Rill E2E | PyG E2E | E2E speedup (PyG/Rill) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 0 | 577 ms | 5,225 ms | **9.05×** | 1,282 ms | 6,180 ms | **4.82×** |
-| 4 | 4 | 463 ms | 3,924 ms | **8.47×** | 1,143 ms | 4,157 ms | **3.64×** |
-| 8* | 8 | 442 ms | 5,230 ms | 11.84× | 1,165 ms | 5,671 ms | 4.87× |
-| 16* | 16 | 537 ms | 9,524 ms | 17.73× | 1,193 ms | 9,895 ms | 8.29× |
-| 32* | 32 | 579 ms | 23,098 ms | 39.91× | 1,307 ms | 23,777 ms | 18.19× |
+| 1 | 0 | 554 ms | 5,071 ms | **9.15×** | 1,246 ms | 5,979 ms | **4.80×** |
+| 4 | 4 | 425 ms | 3,626 ms | **8.53×** | 1,138 ms | 3,913 ms | **3.44×** |
+| 8* | 8 | 495 ms | 5,174 ms | 10.45× | 1,197 ms | 5,556 ms | 4.64× |
+| 16* | 16 | 518 ms | 9,246 ms | 17.87× | 1,216 ms | 9,279 ms | 7.63× |
+| 32* | 32 | 535 ms | 21,364 ms | 39.90× | 1,278 ms | 22,152 ms | 17.33× |
 
 ### 3. `ogbn-arxiv` (169,343 nodes, 1,166,243 edges)
 
@@ -174,18 +174,18 @@ The median subgraph sizes were 3,472 vs. 3,466 nodes per batch (1.002×) and 3,8
 
 *\*The Kaggle host had 4 vCPUs. PyTorch warned that using more than 4 DataLoader workers could reduce performance or cause instability. The 8-, 16-, and 32-thread rows are therefore oversubscribed; they do not measure scaling on hosts with 8, 16, or 32 CPU cores. PyG worker counts match the Rill thread counts, so the PyG results at these settings are also affected by oversubscription.*
 
-`E2E` measures a full training epoch: batch loading, host-to-device transfer, and a two-layer GraphSAGE model (hidden size 256), including forward pass, loss calculation, backpropagation, and optimizer step. At four threads on `ogbn-products`, transfer took 574 ms with PyG and 188 ms with Rill. PyG's multi-worker inter-process communication (IPC) and CPU contention can also affect transfer and model timings. Compare E2E totals as measurements of these configurations, not as isolated model-performance results.
+`E2E` measures a full training epoch: batch loading, host-to-device transfer, and a two-layer GraphSAGE model (hidden size 256), including forward pass, loss calculation, backpropagation, and optimizer step. At four threads on `ogbn-products`, transfer took 552 ms with PyG and 187 ms with Rill. PyG's multi-worker inter-process communication (IPC) and CPU contention can also affect transfer and model timings. Compare E2E totals as measurements of these configurations, not as isolated model-performance results.
 
 ### 4. Peak Host Memory & Construction (`ogbn-products`)
 
 | Metric | Threads | Rill | PyG | Difference (Rill vs. PyG) |
 | --- | ---: | ---: | ---: | ---: |
-| **Peak RSS** (baseline 7,456 MB) | 1 | 7,456 MB | 10,783 MB | **3.33 GB (31%) less** |
-| **Peak RSS** (baseline 3,781 MB) | 4 | 5,695 MB | 9,491 MB | **3.80 GB (40%) less** |
-| **Loader construction** (one-time) | 1 | 12.25 s | 11.36 s | Rill +0.89 s |
-| **Loader construction** (one-time) | 4 | 10.82 s | 6.96 s | Rill +3.86 s |
+| **Peak RSS** (baseline 7,465 MB) | 1 | 7,465 MB | 10,736 MB | **3.27 GB (30%) less** |
+| **Peak RSS** (baseline 3,782 MB) | 4 | 5,291 MB | 9,087 MB | **3.80 GB (42%) less** |
+| **Loader construction** (one-time) | 1 | 11.99 s | 10.69 s | Rill +1.30 s |
+| **Loader construction** (one-time) | 4 | 10.74 s | 6.59 s | Rill +4.15 s |
 
-Rill builds its CSC index during loader construction and borrows contiguous `float32` node and edge feature buffers without copying. PyG defers part of its setup until iteration. At four threads, Rill's additional construction time of about 3.86 seconds is recovered in approximately 1.3 training epochs.
+Rill builds its CSC index during loader construction and borrows contiguous `float32` node and edge feature buffers without copying. PyG defers part of its setup until iteration. At four threads, Rill's additional construction time of about 4.15 seconds is recovered in approximately 1.3 training epochs.
 
 <details>
 <summary><strong>Test environment</strong></summary>
@@ -209,7 +209,8 @@ Rill builds its CSC index during loader construction and borrows contiguous `flo
 | Zero-copy feature buffer borrowing (`float32` `x` & `edge_attr`) | Supported |
 | Multi-hop inbound sampling (`num_neighbors`, `-1` all-neighbors, `replace=True`) | Supported |
 | Drop-in `RillBatch` (`batch.x`, `batch["x"]`, `batch.to(device)`) & `len(loader)` | Supported |
-| Heterogeneous graphs (`HeteroData`) & link prediction (`LinkNeighborLoader`) | Planned (Phase 2) |
+| Heterogeneous graphs (`HeteroData`) | Supported |
+| Link prediction (`LinkNeighborLoader`) | Planned (Phase 2) |
 | Out-of-core / disk-backed graphs (e.g., `ogbn-papers100M`) | Planned (Phase 3) |
 | 16+ core scaling and GPU occupancy | Thread sweep measured on a 4-vCPU Kaggle host; scaling on 16+ CPU cores and GPU occupancy remain unverified |
 
