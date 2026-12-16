@@ -1,4 +1,4 @@
-from .loader import RillBatch, RillLoader
+from .loader import RillBatch, RillLinkLoader, RillLoader
 
-__version__ = "0.3.1"
-__all__ = ["RillBatch", "RillLoader"]
+__version__ = "0.4.0"
+__all__ = ["RillBatch", "RillLinkLoader", "RillLoader"]
